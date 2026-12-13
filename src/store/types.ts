@@ -1,7 +1,7 @@
 import type { Attempt } from '../attempt.js'
 import type { AutopilotReceipt } from '../executor/receipt.js'
 import type { ClassificationCache } from '../fields/agent.js'
-import type { JobRow } from '../types.js'
+import type { ApplyQuestion, JobRow } from '../types.js'
 
 /**
  * Where the agent keeps what it does. In Arkoo this was Postgres: an attempts
@@ -68,6 +68,12 @@ export interface AgentAnswerRecord {
   createdAt: string
 }
 
+export interface AnsweredAttempt {
+  attempt: Attempt
+  /** Required questions still waiting on the applicant. */
+  left: number
+}
+
 export interface RecoveredAttempt {
   attemptId: string
   userId: string
@@ -94,6 +100,19 @@ export interface Store {
   approveAttempt(id: string, now?: Date): Promise<boolean>
   /** Expired leases: back to `ready`, to the applicant after `maxRuns`, or `unconfirmed` once pressed. */
   recoverStale(maxRuns: number, now?: Date): Promise<RecoveredAttempt[]>
+  /**
+   * The applicant's answers to an application waiting on them
+   * (`needs_input`): written into its questions, and back to `ready` once no
+   * required question is left. Null when it is not waiting.
+   */
+  answerAttempt(id: string, answers: Array<{ id: string; answer: ApplyQuestion['answer'] }>): Promise<AnsweredAttempt | null>
+  /**
+   * Out of the agent's hands, on the applicant's word: `skipped` (abandoned)
+   * or `filed` (they applied themselves: submitted, origin `user`). Never
+   * once submit was pressed, never while a run holds it, never twice. Null
+   * when it cannot be settled.
+   */
+  settleAttempt(id: string, outcome: 'skipped' | 'filed', now?: Date): Promise<Attempt | null>
 
   savePosting(posting: Posting): Promise<void>
   getPosting(id: string): Promise<Posting | null>

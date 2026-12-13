@@ -26,6 +26,7 @@
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "eval:chat": "CHAT_EVAL=1 vitest run src/chat/eval/live.test.ts",
     "autopilot": "tsx src/cli/main.ts",
     "demo": "tsx src/cli/main.ts demo --rehearse"
   },

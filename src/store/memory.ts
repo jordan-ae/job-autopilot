@@ -3,7 +3,11 @@ import type { Attempt } from '../attempt.js'
 import type { AutopilotReceipt } from '../executor/receipt.js'
 import { screenshotExpiry, screenshotPath } from '../executor/receipt.js'
 import { cacheId, type CachedClassification, type ClassificationCache } from '../fields/agent.js'
-import type { AgentAnswerRecord, ApplicationRecord, MarkResult, Posting, RecoveredAttempt, Store, WriteResult } from './types.js'
+import type { ApplyQuestion } from '../types.js'
+import type { AgentAnswerRecord, AnsweredAttempt, ApplicationRecord, MarkResult, Posting, RecoveredAttempt, Store, WriteResult } from './types.js'
+
+const answered = (value: ApplyQuestion['answer']) =>
+  value !== null && value !== undefined && value !== '' && !(Array.isArray(value) && value.length === 0)
 
 /**
  * The Store in memory. Every compare-and-set is one synchronous step, so in
@@ -129,6 +133,43 @@ export class MemoryStore implements Store {
     }
     if (out.length) await this.changed()
     return out
+  }
+
+  async answerAttempt(id: string, answers: Array<{ id: string; answer: ApplyQuestion['answer'] }>): Promise<AnsweredAttempt | null> {
+    const attempt = this.attempts.get(id)
+    if (!attempt || attempt.status !== 'needs_input' || attempt.submit_clicked_at) return null
+    const given = new Map(answers.filter((entry) => answered(entry.answer)).map((entry) => [entry.id, structuredClone(entry.answer)]))
+    const fill = (question: ApplyQuestion): ApplyQuestion => (given.has(question.id) ? { ...question, answer: given.get(question.id) } : question)
+    attempt.payload = { ...attempt.payload, questions: (attempt.payload.questions ?? []).map(fill) }
+    attempt.pending_questions = attempt.pending_questions.map(fill).filter((question) => !answered(question.answer))
+    if (attempt.pending_questions.length === 0) {
+      // Everything it asked is answered: the next run fills it again with the answers.
+      attempt.status = 'ready'
+      attempt.blocked_reason = ''
+      attempt.error = ''
+      attempt.lease_owner = ''
+      attempt.lease_expires_at = null
+    }
+    await this.changed()
+    return { attempt: this.copy(attempt), left: attempt.pending_questions.length }
+  }
+
+  async settleAttempt(id: string, outcome: 'skipped' | 'filed', now = new Date()): Promise<Attempt | null> {
+    const attempt = this.attempts.get(id)
+    if (!attempt || attempt.submit_clicked_at) return null
+    if (['preparing', 'submitting', 'submitted', 'unconfirmed', 'abandoned'].includes(attempt.status)) return null
+    if (outcome === 'skipped') {
+      attempt.status = 'abandoned'
+    } else {
+      attempt.status = 'submitted'
+      attempt.origin = 'user'
+      attempt.submitted_at = now.toISOString()
+      attempt.confirmation = 'Filed by the applicant on the employer\'s site.'
+    }
+    attempt.lease_owner = ''
+    attempt.lease_expires_at = null
+    await this.changed()
+    return this.copy(attempt)
   }
 
   async savePosting(posting: Posting): Promise<void> {
