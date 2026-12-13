@@ -14,6 +14,7 @@ import type { PressSummary } from '../executor/submitRun.js'
 import { postingFromUrl } from '../posting.js'
 import { poolJob, selectJobs } from '../selection/select.js'
 import { FileStore } from '../store/file.js'
+import { chatCommand } from './chat.js'
 import { placeholderCv, startDemoSite } from './demo.js'
 import { bold, dim, formatAnswers, formatAttempts, formatPlan, formatPress, formatReceipt, formatReport, red, yellow } from './format.js'
 
@@ -22,6 +23,12 @@ const HELP = `job-autopilot — a job-application agent that never invents a fac
 Usage
   job-autopilot demo [--rehearse | --submit] [--headed]
       The whole agent against a careers page on localhost. Nothing leaves the machine.
+
+  job-autopilot chat --profile <profile.json> --cv <cv.pdf> [--jobs <jobs.json>] [options]
+      Talk to the agent in the terminal: it finds jobs in the postings you load,
+      applies in the browser, asks what the forms need in plain words, and
+      remembers what you tell it. A dry run unless --rehearse or --submit.
+      Needs a model key (CHAT_MODEL picks the model; see the README).
 
   job-autopilot apply <job-url> --profile <profile.json> --cv <cv.pdf> [options]
       Plan, write and fill one application in a browser. Stops before submit
@@ -55,7 +62,8 @@ Options
   --provider <name>     local (default), browseruse or browserbase.
   --no-agent            Skip the agent pass: fill from stored data only.
   --no-navigate         Only fill Greenhouse, Lever and Ashby forms; never follow Apply links.
-  --state <dir>         Where attempts, drafts and receipts are kept (default .autopilot).
+  --state <dir>         Where attempts, drafts, receipts and the chat are kept (default .autopilot).
+  --model <name>        chat: the model, e.g. anthropic/claude-opus-5-5 (default CHAT_MODEL).
 `
 
 const { values, positionals } = parseArgs({
@@ -82,6 +90,7 @@ const { values, positionals } = parseArgs({
     approve: { type: 'string' },
     correct: { type: 'string' },
     text: { type: 'string' },
+    model: { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   },
 })
@@ -179,6 +188,31 @@ async function main(): Promise<void> {
       const description = values.description ? readFileSync(values.description, 'utf8') : undefined
       const id = await queueAttempt(person, target, { company: values.company, role: values.role, description, foundOn: values['found-on'] })
       await runAttempt(person, id)
+      return
+    }
+    case 'chat': {
+      if (!values.profile || !values.cv) fail('--profile <profile.json> and --cv <cv.pdf> are required.')
+      try {
+        await chatCommand({
+          store,
+          stateDir: resolve(values.state ?? '.autopilot'),
+          profile: values.profile,
+          cv: values.cv,
+          letter: values.letter,
+          jobs: values.jobs,
+          mode: mode() ?? 'dry_run',
+          model: values.model,
+          browser: {
+            agentSubmit: values['agent-submit'] === true,
+            provider: provider(),
+            headed: values.headed === true,
+            navigate: values['no-navigate'] !== true,
+            agentPass: values['no-agent'] !== true,
+          },
+        })
+      } catch (error) {
+        fail((error as Error).message)
+      }
       return
     }
     case 'run': {

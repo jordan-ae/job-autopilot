@@ -152,8 +152,36 @@ Attempts, drafts, receipts and screenshots are kept in `.autopilot/`.
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` | Drafting: any OpenAI-compatible endpoint (Fireworks and DeepSeek V4 Pro by default). |
 | `BROWSER_PROVIDER` | `local` (default), `browseruse` (`BROWSER_USE_API_KEY`) or `browserbase` (`BROWSERBASE_API_KEY`). |
 | `AUTOPILOT_DAILY_CAP`, `AUTOPILOT_COMPANY_CAP`, `AUTOPILOT_COMPANY_WINDOW_DAYS`, `AUTOPILOT_MONTHLY_BUDGET_USD` | The limits the gates enforce (50, 2, 30 days, $4). |
+| `CHAT_MODEL`, `CHAT_FALLBACK_MODEL`, `CHAT_DREAM_MODEL`, `CHAT_MAX_STEPS` | The chat: its model, the one that takes over when it fails, the one that rewrites its notes, and tool rounds per turn (8). |
+| `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` | For chat models named `anthropic/…` or `openrouter/…`. |
 
 Greenhouse uploads a file the moment it's attached, before submit. That means even a dry run sends your CV to Greenhouse's storage. No application is filed, but know that before you point it at a live form.
+
+### Talk to it
+
+```bash
+npx tsx src/cli/main.ts chat --profile me.json --cv cv.pdf --jobs jobs.json
+```
+
+This is the agent from Arkoo's chat, running in a terminal. You talk to it, and it uses everything above through tools. It finds jobs in the postings you load (the same planner as `select`, so it needs `TYPESAFE_API_KEY` too). It applies in the browser. It asks what the forms need as plain questions about you, then files your answer into every form that asked. It changes your search when you ask. A session is a dry run unless you start it with `--rehearse` or `--submit`. In a submit session it still shows you everything first, and presses only after you type the company's name.
+
+- **A tool loop.** One model with 11 tools, in a loop. It reads each result before it picks the next step, for up to 8 rounds a turn. The tools run one at a time, because there is one browser.
+- **Checks on every reply.** Some replies go back to the model with the reason: one that claims a change no tool made, quotes a number or link no tool returned, describes a queue that doesn't exist, or promises to do something after the reply. The checks live in `src/chat/checks.ts`. After two failed drafts the fallback model takes over. After three, nothing is posted. Each check comes from a real conversation that went wrong.
+- **Status is data.** Where an application stands comes from the store (`src/chat/status.ts`). The history shows each application as it is now, not as an earlier message described it.
+- **Memory.** The agent keeps short notes with `remember`. They go into every turn, and it can also search the whole conversation. When you leave, a "dreaming" pass rewrites the notes from what was said. If the model comes back with nothing, the old notes stay.
+- **Answers it remembers.** An answer you give is filed under the question's wording for later forms. Facts in it that last, like your notice period, your degree or where you can work, go into your profile file. When another form asks the same thing, the answer comes from there.
+
+The conversation and its notes are kept in `.autopilot/chat.json`. Your profile file is updated in place when you change your search or state a fact.
+
+The chat works with any OpenAI-compatible model that supports tool calls. `CHAT_MODEL` picks it; the default is MiniMax M3 on Fireworks, the model Arkoo's chat uses. Names that start with `anthropic/` or `openrouter/` go to those providers.
+
+```bash
+npm run eval:chat                                           # 31 cases, 3 runs each, against a real model
+CHAT_EVAL_MODELS=anthropic/claude-opus-5-5 npm run eval:chat
+CHAT_EVAL_WRITE_BASELINE=1 npm run eval:chat                # keep this run as the bar
+```
+
+The eval replays conversations that went wrong in Arkoo's live chat. It uses the real prompt and tool specs with made-up accounts, and judges what the agent called and what it said. Once a `baseline.json` exists, a case fails when it does clearly worse than its baseline. No baseline ships yet.
 
 ### As a library
 
@@ -175,7 +203,7 @@ Storage and billing are interfaces. In Arkoo, Postgres enforced the claim, the l
 ## Tested
 
 ```bash
-npm test            # 573 tests, offline (happy-dom), no network, no browser
+npm test            # 637 tests, offline (happy-dom), no network, no browser
 npm run typecheck
 ```
 
@@ -184,6 +212,7 @@ npm run typecheck
 - **The store's rules.** Claim, lease, double-press guard, recovery and approval, in both stores.
 - **The agent end to end**, with fakes for Jev and the drafter. It never drafts a factual answer, the number guard throws away an invented figure, an unreviewed draft holds the application, and a corrected draft is reused instead of redrafted.
 - **Selection.** Eligibility rules across regions, time zones, sponsorship and citizenship; caps; dedupe; and the planner on a fixture board.
+- **The chat**, with a scripted model and a fake browser: the turn loop, rewrites and the fallback, the corrections for earlier false claims, which sends each session mode allows, answers filed across forms with the number and currency guards, memory and dreaming.
 
 Checked by hand in a real browser (local Chrome): the demo end to end, including a confirmed submit on localhost, and a dry run on a live Greenhouse form with placeholder details and no files attached.
 
