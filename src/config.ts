@@ -42,7 +42,6 @@ export const env = {
   /** A Chromium to launch instead of the installed Chrome. */
   localChromiumPath: process.env.LOCAL_CHROMIUM_PATH ?? '',
   browserUseApiKey: process.env.BROWSER_USE_API_KEY ?? '',
-  browserUseSolveCaptchas: process.env.BROWSER_USE_SOLVE_CAPTCHAS === 'true',
   /** ISO country code for Browser Use's proxy; empty leaves it off. */
   browserUseProxyCountry: (process.env.BROWSER_USE_PROXY_COUNTRY ?? '').trim().toLowerCase(),
   browserbaseApiKey: process.env.BROWSERBASE_API_KEY ?? '',

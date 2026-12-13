@@ -42,7 +42,7 @@ function json(status: number, body: unknown): Response {
 beforeEach(() => {
   calls = []
   h.browserClosed = 0
-  Object.assign(env, { browserUseApiKey: 'bu_test_key', browserUseSolveCaptchas: true, browserUseProxyCountry: '' })
+  Object.assign(env, { browserUseApiKey: 'bu_test_key', browserUseProxyCountry: '' })
   h.connect = async () => ({
     contexts: () => [{ name: 'default-context' }],
     newContext: async () => ({}),
@@ -79,23 +79,23 @@ afterEach(() => {
 const stops = () => calls.filter((call) => call.method === 'PATCH')
 
 describe('openBrowserSession: browseruse', () => {
-  it('asks for a short session with the solver on, no proxy and no recording', async () => {
+  it('asks for a short session with the solver off, no proxy and no recording', async () => {
     const session = await openBrowserSession({ provider: 'browseruse', timeoutSeconds: 240 })
     const [create] = calls
     expect(create).toMatchObject({ method: 'POST', url: 'https://api.browser-use.com/api/v4/browsers' })
     expect(create.headers['X-Browser-Use-API-Key']).toBe('bu_test_key')
     expect(create.headers.Authorization).toBeUndefined()
     // The API defaults to a US proxy billed per GB; it is turned off explicitly.
-    expect(create.body).toMatchObject({ solveCaptchas: true, proxyCountryCode: null, enableRecording: false, timeout: 4 })
-    expect(session).toMatchObject({ provider: 'browseruse', sessionId: 'sess-1', solvesCaptchas: true, inspectUrl: 'https://live.browser-use.com/sess-1' })
+    // Its CAPTCHA solver is never asked for: a challenge is the applicant's.
+    expect(create.body).toMatchObject({ solveCaptchas: false, proxyCountryCode: null, enableRecording: false, timeout: 4 })
+    expect(session).toMatchObject({ provider: 'browseruse', sessionId: 'sess-1', inspectUrl: 'https://live.browser-use.com/sess-1' })
     await session.close()
   })
 
-  it('uses a proxy country and turns the solver off only when told to', async () => {
-    Object.assign(env, { browserUseProxyCountry: 'de', browserUseSolveCaptchas: false })
+  it('uses a proxy country and recording when told to, never the solver', async () => {
+    Object.assign(env, { browserUseProxyCountry: 'de' })
     const session = await openBrowserSession({ provider: 'browseruse', record: true })
     expect(calls[0].body).toMatchObject({ proxyCountryCode: 'de', solveCaptchas: false, enableRecording: true, timeout: 10 })
-    expect(session.solvesCaptchas).toBe(false)
     await session.close()
   })
 

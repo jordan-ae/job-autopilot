@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { agentStartFrom } from './start.js'
-import { classifyApplyTarget, formLinksIn, refFromUrl } from './target.js'
+import { FORM_HOSTS } from 'ats-form-fill'
+import { classifyApplyTarget, formLinksIn, isJobBoardHost, jobBoardOf, refFromUrl } from './target.js'
 
 describe('refFromUrl', () => {
   it('reads the fill-engine forms the boards publish', () => {
@@ -25,6 +26,8 @@ describe('classifyApplyTarget', () => {
     expect(classifyApplyTarget('https://ejwl.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX/job/26106676/apply/email')).toMatchObject({ kind: 'account', system: 'oracle' })
     expect(classifyApplyTarget('https://www.ziprecruiter.com/c/capital-one/Job/Full-stack-Engineer-4/-in-Mclean,VA?jid=b33')).toMatchObject({ kind: 'login', site: 'ziprecruiter' })
     expect(classifyApplyTarget('https://www.linkedin.com/jobs/view/123')).toMatchObject({ kind: 'login', site: 'linkedin' })
+    // Its apply button needs a job-seeker account there (12-03: 4 of 4 runs found no form).
+    expect(classifyApplyTarget('https://weworkremotely.com/remote-jobs/circleci-staff-software-engineer')).toMatchObject({ kind: 'login', site: 'weworkremotely' })
     expect(classifyApplyTarget('https://www.workatastartup.com/jobs/1234')).toMatchObject({ kind: 'login', site: 'workatastartup' })
   })
 
@@ -49,7 +52,8 @@ describe('formLinksIn and agentStartFrom', () => {
 
   it('does not guess between several linked forms', () => {
     const many = 'https://jobs.lever.co/acme/0f3c3b4e-1a2b-4c5d-8e9f-0a1b2c3d4e5f and https://jobs.lever.co/acme/1f3c3b4e-1a2b-4c5d-8e9f-0a1b2c3d4e5f'
-    expect(agentStartFrom('https://news.ycombinator.com/item?id=1', many)).toMatchObject({ kind: 'go', target: { kind: 'listing' } })
+    // Neither form is picked; and a board's thread is not a start either: applications are made only on the employer's site.
+    expect(agentStartFrom('https://news.ycombinator.com/item?id=1', many)).toMatchObject({ kind: 'walled', code: 'job_board' })
   })
 
   it('hands a walled link straight back with its code and sentence', () => {
@@ -57,5 +61,40 @@ describe('formLinksIn and agentStartFrom', () => {
     expect(start).toMatchObject({ kind: 'walled', code: 'login_required' })
     expect(start.kind === 'walled' && start.reason).toMatch(/ZipRecruiter/)
     expect(agentStartFrom('https://acme.wd1.myworkdayjobs.com/x', '')).toMatchObject({ kind: 'walled', code: 'account_required' })
+  })
+})
+
+// Applications are made only on the employer's own site, never on a job board (Arkoo, 2026-12-03).
+describe('job boards', () => {
+  it('knows the boards, by URL or host', () => {
+    for (const [url, site] of [
+      ['https://weworkremotely.com/remote-jobs/circleci-staff-software-engineer', 'weworkremotely'],
+      ['https://www.linkedin.com/jobs/view/1', 'linkedin'],
+      ['https://jobicy.com/jobs/123-x', 'jobicy'],
+      ['https://www.realworkfromanywhere.com/jobs/product-engineer-8768', 'rwfa'],
+      ['https://remoteok.com/remote-jobs/1', 'remoteok'],
+      ['https://www.arbeitnow.fr/jobs/companies/acme/x', 'arbeitnow'],
+      ['https://www.workingnomads.com/jobs/x', 'workingnomads'],
+      ['https://cryptojobslist.com/jobs/x', 'cryptojobslist'],
+      ['https://www.ycombinator.com/companies/acme/jobs/1', 'yc'],
+      ['news.ycombinator.com', 'hn'],
+    ] as const) {
+      expect(jobBoardOf(url), url).toBe(site)
+    }
+  })
+
+  it('never calls an employer site or an ATS a board', () => {
+    for (const url of ['https://careers.example.com/job/1', 'https://jobs.micro1.ai/post/1', 'https://stripe.com/jobs/listing/x', 'https://capitalone.wd12.myworkdayjobs.com/x', '']) {
+      expect(isJobBoardHost(url), url).toBe(false)
+    }
+    // None of the hosts the fill engine opens is a board.
+    for (const host of Object.values(FORM_HOSTS).flat()) expect(isJobBoardHost(host), host).toBe(false)
+  })
+
+  it("never starts the agent on a board's listing page; an employer link in the description still goes", () => {
+    expect(agentStartFrom('https://jobicy.com/jobs/123-x', 'Apply on our site.')).toMatchObject({ kind: 'walled', code: 'job_board', reason: expect.stringMatching(/Jobicy, a job board/) })
+    expect(agentStartFrom('https://weworkremotely.com/remote-jobs/x', '')).toMatchObject({ kind: 'walled', code: 'login_required' })
+    expect(agentStartFrom('https://jobicy.com/jobs/123-x', 'Apply: https://jobs.ashbyhq.com/acme/5db01aa4-92eb-4796-bd7e-446ea98402f2')).toMatchObject({ kind: 'go', target: { kind: 'fill' } })
+    expect(agentStartFrom('https://careers.example.com/job/1', '')).toMatchObject({ kind: 'go', target: { kind: 'open' } })
   })
 })

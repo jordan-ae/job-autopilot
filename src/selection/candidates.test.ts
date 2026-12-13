@@ -28,6 +28,26 @@ describe('relevance (the digest scorer against profile targeting)', () => {
     expect(relevance(job({ role: 'Account Executive' }), [profile('p1')], SETTINGS)).toBeNull()
   })
 
+  it('keeps a posting their own search found in another language, for that profile only', () => {
+    const local = job({ role: 'Ingeniero de Servicios Senior' })
+    expect(relevance(local, [profile('p1')], SETTINGS)).toBeNull()
+    expect(relevance({ ...local, found_for: 'p1' }, [profile('p1')], SETTINGS)).toMatchObject({ profileId: 'p1' })
+    expect(relevance({ ...local, found_for: 'p2' }, [profile('p1')], SETTINGS)).toBeNull()
+    // The other rules still hold: an excluded company stays out.
+    expect(relevance({ ...local, found_for: 'p1' }, [profile('p1')], { ...SETTINGS, excludedCompanies: [local.company] })).toBeNull()
+  })
+
+  it('a job their search found may be up to 45 days old; the rest of the pool 21', () => {
+    const posted = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+    expect(relevance(job({ posted_at: posted(30) }), [profile('p1')], SETTINGS)).toBeNull()
+    expect(relevance({ ...job({ posted_at: posted(30) }), found_for: 'p1' }, [profile('p1')], SETTINGS)).toMatchObject({ profileId: 'p1' })
+    expect(relevance({ ...job({ posted_at: posted(50) }), found_for: 'p1' }, [profile('p1')], SETTINGS)).toBeNull()
+  })
+
+  it('reads what their search found early in the shortlist', () => {
+    expect(shortlistKey(60, 'agent', 1, true)).toBeGreaterThan(shortlistKey(70, 'agent', 1))
+  })
+
   it('picks the profile that fits best', () => {
     const profiles = [profile('backend'), profile('data', { targetTitles: ['Data Engineer'], mustHaveSkills: ['Python'] })]
     expect(relevance(job({ role: 'Data Engineer', tags: ['python'] }), profiles, SETTINGS)?.profileId).toBe('data')

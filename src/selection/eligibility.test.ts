@@ -6,6 +6,7 @@ import {
   eligibilityQuestion,
   parseLocationField,
   parseRestrictions,
+  ruledOutByCountry,
   verdictFromJev,
   type Applicant,
   type Verdict,
@@ -56,6 +57,12 @@ describe('regionsInText', () => {
   it('does not read "us" in a sentence as the United States', () => {
     expect(regionsInText('come work with us').countries.size).toBe(0)
   })
+
+  it('reads "South Africa" as the country and "West Africa" as part, never all of Africa', () => {
+    expect([...regionsInText('Cape Town, South Africa').countries]).toEqual(['ZA'])
+    expect(regionsInText('Remote - West Africa').countries.has('KE')).toBe(false)
+    expect(regionsInText('Remote - Africa').countries.has('KE')).toBe(true)
+  })
 })
 
 describe('parseLocationField', () => {
@@ -76,6 +83,30 @@ describe('parseLocationField', () => {
 
   it('treats hybrid as on-site', () => {
     expect(parseLocationField('Hybrid - London', false)[0].remote).toBe(false)
+  })
+
+  it("reads an on-site office's region label as the area, not an offer of it (12-03)", () => {
+    const [onSite] = parseLocationField('Novi Sad, Serbia, EMEA', false)
+    expect(onSite).toMatchObject({ remote: false, countries: new Set(['RS']) })
+    // Remote, the region still means the region.
+    expect((parseLocationField('Remote - EMEA', true)[0].countries as Set<string>).has('NG')).toBe(true)
+  })
+})
+
+describe('ruledOutByCountry', () => {
+  const jakarta: Applicant = { country: 'ID', citizenship: ['ID'], workAuthorizations: [] }
+  it('is true only when every option is remote within countries that are not theirs', () => {
+    expect(ruledOutByCountry(checkEligibility({ location: 'Remote - US', is_remote: true, description: '' }, jakarta))).toBe(true)
+    // An office a work permit could open is not a matter of where they live.
+    expect(ruledOutByCountry(checkEligibility({ location: 'Remote - US; Berlin, Germany', is_remote: false, description: '' }, jakarta))).toBe(false)
+    expect(ruledOutByCountry(checkEligibility({ location: 'Remote (Worldwide)', is_remote: true, description: '' }, jakarta))).toBe(false)
+  })
+})
+
+describe('work hours', () => {
+  it('reads a zone named before "time zone" as the demand itself', () => {
+    const restrictions = parseRestrictions({ location: 'Remote', is_remote: true, description: 'Fully remote role. EU time zone preferred.' })
+    expect(restrictions.timezone).not.toBeNull()
   })
 })
 

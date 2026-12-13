@@ -1,6 +1,7 @@
 import { squash } from '../text.js'
 import { isFormHost } from 'ats-form-fill'
 import type { ChallengeSignal, FieldKind, FormField } from 'ats-form-fill'
+import { boardName, jobBoardOf } from '../navigator/target.js'
 import type { LeftReason } from '../plan/plan.js'
 import type { ApplyQuestion, ApplyQuestionType } from '../types.js'
 import type { ChallengeLog, PageRun } from './pageRun.js'
@@ -9,10 +10,9 @@ import type { ChallengeLog, PageRun } from './pageRun.js'
  * Whether a filled form may go on to submit, decided from what the page
  * showed. Pure: no page, no database. Anything not plainly right stops the run
  * and gives the application to a person — the applicant, to answer something
- * or to finish it themselves. A CAPTCHA the browser's solver cleared while the
- * run waited (pageRun.ts) is recorded and passes; one still on screen after
- * the wait, or a check no solver clears (an emailed code, a login), hands the
- * application over.
+ * or to finish it themselves. A CAPTCHA, an emailed code, a login or any other
+ * check made for a person is never completed, solved or waited out: one on
+ * screen hands the filled form over at once.
  */
 
 export type GateName = 'page_open' | 'on_form_host' | 'no_challenge' | 'required_filled' | 'readback' | 'no_validation_error'
@@ -40,14 +40,14 @@ export interface GateDecision {
   reason: string
   /**
    * Why a person has to take over, for apply_attempts.blocked_reason: the
-   * challenge kind for `blocked`; `off_host`, `closed`, `not_a_form`,
-   * `validation`, `readback` or `question` for `hand_back`. The drawer's
+   * challenge kind for `blocked`; `off_host`, `job_board`, `closed`,
+   * `not_a_form`, `validation`, `readback` or `question` for `hand_back`. The drawer's
    * "Finish this one yourself" copy keys on these. Empty otherwise.
    */
   blockedReason: string
   /** Required fields to ask the applicant about, when `needs_input`. */
   ask: AskField[]
-  /** Whether a challenge was seen, and whether it cleared while the run waited. */
+  /** The challenges the run saw. Never waited on or solved: a person clears them. */
   challenge: ChallengeLog
 }
 
@@ -60,8 +60,10 @@ export interface AskField {
 }
 
 /** Reasons a person can settle by answering. A trap, or a value the page
- * refused, is not something more answers fix. */
-const ASKABLE: ReadonlySet<MissingReason> = new Set(['no_answer', 'no_matching_option', 'eeo', 'consent'])
+ * refused, is not something more answers fix. 'asked': a field the applicant
+ * set to be always asked (referrals): asking is the point, not a hand-back
+ * (12-03: "Were you referred by an employee?" handed the form back). */
+const ASKABLE: ReadonlySet<MissingReason> = new Set(['no_answer', 'no_matching_option', 'eeo', 'consent', 'asked'])
 
 const CLOSED_STATES = new Set(['closed', 'unknown', 'confirmation'])
 
@@ -72,13 +74,7 @@ export function decideGates(run: PageRun): GateDecision {
   const challenge: GateResult = {
     ok: blocking.length === 0 && run.before.state !== 'challenge' && run.after.state !== 'challenge',
     ran: true,
-    detail: blocking.length
-      ? `${describeChallenges(blocking)}${run.challenge.waits ? ` (still there after ${run.challenge.waits} wait${run.challenge.waits === 1 ? '' : 's'})` : ''}`
-      : run.after.state === 'challenge'
-        ? run.after.evidence
-        : run.challenge.solved
-          ? `${run.challenge.kinds.join(', ')} appeared and cleared after ${Math.round(run.challenge.waitedMs / 1000)}s`
-          : 'none on screen',
+    detail: blocking.length ? describeChallenges(blocking) : run.after.state === 'challenge' ? run.after.evidence : 'none on screen',
     ...(blocking.length ? { items: blocking.map((signal) => ({ kind: signal.kind, state: signal.state, evidence: signal.evidence })) } : {}),
   }
 
@@ -118,18 +114,21 @@ export function decideGates(run: PageRun): GateDecision {
   // Most specific first: a bot check explains everything after it.
   if (!challenge.ok) {
     const kind = blocking[0]?.kind ?? 'other-bot-check'
-    const reason = run.challenge.waits
-      ? `The employer's form showed a ${kind} check that did not clear after waiting. Finish this one yourself.`
-      : `The employer's form asked for a person (${kind}). Finish this one yourself.`
-    return decide('blocked', reason, {
+    return decide('blocked', `The employer's form asked for a person (${kind}), which Autopilot never completes. Finish this one yourself.`, {
       blockedReason: kind,
     })
   }
   if (!host.ok) {
+    const board = jobBoardOf(run.finalUrl)
+    if (board) {
+      return decide('hand_back', `The form is on ${boardName(board)}, a job board. Autopilot applies only on the employer's own site.`, { blockedReason: 'job_board' })
+    }
     return decide('hand_back', `The form moved to ${host.detail}, which Autopilot does not fill. Finish it yourself.`, { blockedReason: 'off_host' })
   }
   if (!pageOpen.ok) {
-    const closed = closedState?.state === 'closed'
+    // A 404 is a posting taken down, not a page to finish by hand (12-02: a
+    // role still listed on a board answered "Not found – 404").
+    const closed = closedState?.state === 'closed' || /\b404\b|\bnot found\b|no longer (?:available|open|accepting)/i.test(pageOpen.detail)
     return decide(
       'hand_back',
       closed
@@ -144,6 +143,17 @@ export function decideGates(run: PageRun): GateDecision {
     })
   }
   if (!gates.readback.ok) {
+    // Questions only the applicant can answer come first: the next run needs
+    // them whatever happens, and it tries the fields that didn't stick again.
+    // Handing the whole form back over one dropdown hid them (12-01).
+    const askable = (gates.required_filled.items ?? [])
+      .map((item) => ({ key: String(item.key), label: String(item.label), reason: item.reason as MissingReason }))
+      .filter((field) => ASKABLE.has(field.reason))
+    if (askable.length > 0) {
+      return decide('needs_input', `${askable.length} required question${askable.length === 1 ? '' : 's'} need${askable.length === 1 ? 's' : ''} your answer.`, {
+        ask: askable,
+      })
+    }
     const count = gates.readback.items?.length ?? 0
     return decide('hand_back', `${count} answer${count === 1 ? '' : 's'} did not stick on the employer's form. Finish it yourself.`, {
       blockedReason: 'readback',
@@ -278,8 +288,12 @@ function sameText(a: string, b: string): boolean {
  * Is the page where the form should be? One of the fill engine's ATS hosts,
  * or, for an agent-route form (navigator/navigate.ts), the one host
  * navigation found it on: a form that then moves anywhere else is off host.
+ * A job board is never where the form should be.
  */
 export function onFormHost(url: string, hosts?: string[]): boolean {
+  // Never a job board, whatever route led there: applications are made only
+  // on the employer's own site.
+  if (jobBoardOf(url)) return false
   if (!hosts) return isFormHost(url)
   const host = hostOf(url).toLowerCase()
   return host !== '' && hosts.includes(host)

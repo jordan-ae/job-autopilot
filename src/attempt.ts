@@ -35,6 +35,8 @@ export interface Attempt {
     questions?: ApplyQuestion[]
     /** What the agent pass did: its cost, the fields it mapped, what it drafted. */
     fieldMapper?: AgentRunRecord
+    /** Question ids already put to the agent pass on this attempt: each is given to it once. */
+    agentTried?: string[]
     /** The executor's reports, newest last (executor/report.ts). */
     executorRuns?: unknown[]
   }

@@ -1,4 +1,4 @@
-import { classifyApplyTarget, formLinksIn, isWalled, wallCode, wallSentence, type ApplyTarget } from './target.js'
+import { boardName, classifyApplyTarget, formLinksIn, isWalled, wallCode, wallSentence, type ApplyTarget } from './target.js'
 
 /**
  * Where the agent runner starts for a posting, decided without a browser.
@@ -9,10 +9,14 @@ import { classifyApplyTarget, formLinksIn, isWalled, wallCode, wallSentence, typ
  * carries. Exactly one, because a description that links several is a
  * company's whole board, and the wrong one would be an application to the
  * wrong job.
+ *
+ * A job board's listing page is no start: applications are made only on the
+ * employer's own site, and a board's copy that does not lead there is handed
+ * back (`job_board`).
  */
 export type AgentStart =
   | { kind: 'go'; url: string; target: Exclude<ApplyTarget, { kind: 'account' | 'login' | 'invalid' }> }
-  | { kind: 'walled'; url: string; code: 'account_required' | 'login_required' | 'unsupported'; reason: string }
+  | { kind: 'walled'; url: string; code: 'account_required' | 'login_required' | 'unsupported' | 'job_board'; reason: string }
 
 export function agentStartFrom(applyUrl: string, description: string): AgentStart {
   const links = formLinksIn(description)
@@ -22,5 +26,13 @@ export function agentStartFrom(applyUrl: string, description: string): AgentStar
   }
   const target = classifyApplyTarget(applyUrl)
   if (isWalled(target)) return { kind: 'walled', url: applyUrl, code: wallCode(target), reason: wallSentence(target) }
+  if (target.kind === 'listing') {
+    return {
+      kind: 'walled',
+      url: applyUrl,
+      code: 'job_board',
+      reason: `This job is listed on ${boardName(target.site)}, a job board. Autopilot applies only on the employer's own site, and this listing doesn't lead to it.`,
+    }
+  }
   return { kind: 'go', url: applyUrl, target }
 }

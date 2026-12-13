@@ -32,7 +32,7 @@ function pageRun(filled: FilledField[], extra: { readBack?: ReadBack[]; fields?:
     readBack,
     finalUrl: URL_OK,
     fillMs: 10,
-    challenge: { seen: false, solved: false, kinds: [], waits: 0, waitedMs: 0 },
+    challenge: { seen: false, kinds: [] },
   }
 }
 
@@ -241,10 +241,18 @@ describe('decideSubmitGates', () => {
     it('passes when selection wrote nothing', () => {
       expect(decideSubmitGates(input()).gates.eligibility).toMatchObject({ ok: true, detail: expect.stringContaining('no selection data') })
     })
-    it("waits for approval when selection couldn't tell (unknown is never hands-free)", () => {
+    it("waits for approval when review-first selection couldn't tell", () => {
       const unknown = { matchScore: 0.8, minMatch: 0.6, verdict: { eligible: 'unknown' as const } }
       expect(decideSubmitGates(input({ eligibility: unknown }))).toMatchObject({ outcome: 'review', blockedReason: '' })
       expect(decideSubmitGates(input({ eligibility: unknown, approved: true })).outcome).toBe('passed')
+    })
+    it("sends a hands-free pick whose posting doesn't say where it hires (12-11)", () => {
+      const unknown = { matchScore: 0.8, minMatch: 0.6, verdict: { eligible: 'unknown' as const }, handsFree: true }
+      const decision = decideSubmitGates(input({ eligibility: unknown }))
+      expect(decision.outcome).toBe('passed')
+      expect(decision.gates.eligibility.detail).toContain('eligibility unknown')
+      // Ineligible stays handed back, hands-free or not.
+      expect(decideSubmitGates(input({ eligibility: { ...unknown, verdict: { eligible: false, reasons: ['remote US only'] } } })).blockedReason).toBe('not_eligible')
     })
 
     it('hands back a job selection called ineligible, or under the minimum match', () => {

@@ -253,6 +253,7 @@ export function executorDeps(options: RunOptions): ExecutorDeps {
               ats,
               existing: attempt.payload?.questions ?? [],
               previous: attempt.payload?.fieldMapper ?? null,
+              tried: attempt.payload?.agentTried ?? [],
               cache: store.classificationCache,
               jobDescription: posting?.description ?? '',
               ...(typeof agentPass === 'object' ? { deps: agentPass } : {}),
@@ -260,7 +261,7 @@ export function executorDeps(options: RunOptions): ExecutorDeps {
             if (written.agentAnswers.length) {
               await store.saveAgentAnswers(agentAnswerRecords(attempt.client_key, written.agentAnswers, { jobId: attempt.job_id, attemptId: attempt.id }))
             }
-            return { questions: written.questions, record: written.record, costUsd: written.costUsd }
+            return { questions: written.questions, record: written.record, costUsd: written.costUsd, tried: written.tried }
           },
         }
       : {}),

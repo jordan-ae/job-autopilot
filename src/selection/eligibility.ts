@@ -1,7 +1,7 @@
 import type { NoulQuestion } from '../ai/decide.js'
 import { countryByCode, EU_MEMBERS } from '../fields/countries.js'
 import type { WorkAuthorization } from '../types.js'
-import { countryOffsets, regionsInText } from './regions.js'
+import { countryOffsets, REGION_GROUPS, regionsInText } from './regions.js'
 
 /**
  * Can this user actually be hired for this job? Selection's first gate, ahead
@@ -25,8 +25,9 @@ import { countryOffsets, regionsInText } from './regions.js'
  * cached per job and country.
  *
  * The rule throughout: never guess in the user's favour. A restriction we
- * cannot rule out is `unknown`, and unknown is never hands-free (it may be
- * shown for review). Work authorization is a legal answer, taken only from a
+ * cannot rule out is `unknown`, never `eligible`. Unknown is still applied
+ * to, in either mode, ranked after the certain ones; only `ineligible` is
+ * never applied to. Work authorization is a legal answer, taken only from a
  * row the user filled in — never from where they live or their passport —
  * except where a posting asks for citizenship itself.
  */
@@ -161,7 +162,11 @@ export function parseLocationField(location: string, isRemote: boolean): Locatio
     const hybrid = /\bhybrid\b/i.test(part)
     const remote = !hybrid && (saysRemote || (isRemote && !/\b(?:on-?site|in[- ]office)\b/i.test(part)))
     if (mentioned.countries.size > 0) {
-      options.push({ remote, countries: mentioned.countries, label: `${remote ? 'remote ' : ''}${label(mentioned.countries, mentioned.labels.join('/'))}` })
+      // On site, "Novi Sad, Serbia, EMEA": the office is in Serbia; the region is
+      // only its area's label, not an offer of every EMEA country (12-03).
+      const specific = mentioned.labels.filter((code) => /^[A-Z]{2}$/.test(code) && !(code in REGION_GROUPS))
+      const countries = !remote && specific.length > 0 && specific.length < mentioned.labels.length ? new Set(specific) : mentioned.countries
+      options.push({ remote, countries, label: `${remote ? 'remote ' : ''}${label(countries, (countries === mentioned.countries ? mentioned.labels : specific).join('/'))}` })
     } else if (WORLDWIDE.test(part) && !hybrid) {
       options.push({ remote: true, countries: 'anywhere', label: 'remote worldwide' })
     } else if (remote) {
@@ -253,7 +258,9 @@ function parseTimezone(sentence: string): TimezoneRule | null {
       return { min: center - tolerance, max: center + tolerance, label: pm[0].trim() }
     }
   }
-  if (!ZONE_CONTEXT.test(sentence) || !ZONE_DEMAND.test(sentence)) return null
+  // "(EU time zone)", "US hours only": a zone named right before it is the demand itself.
+  const named = /\b(?:US|U\.S\.|EU|UK|EST|PST|CET|GMT|European|American|LATAM|APAC|EMEA|Americas)\s+(?:time\s?zones?|timezones?|hours)\b/i.test(sentence)
+  if (!ZONE_CONTEXT.test(sentence) || (!ZONE_DEMAND.test(sentence) && !named)) return null
   // A named zone: within its span, widened by what "overlap" allows. Eight
   // working hours each side; "4 hours overlap" leaves 4 hours of difference.
   const overlap = OVERLAP_HOURS.exec(sentence)
@@ -546,6 +553,18 @@ export function evaluateEligibility(r: Restrictions, user: Applicant): Eligibili
 export function checkEligibility(job: EligibilityJob, user: Applicant): EligibilityResult & { restrictions: Restrictions } {
   const restrictions = parseRestrictions(job)
   return { ...evaluateEligibility(restrictions, user), restrictions }
+}
+
+/**
+ * An 'ineligible' that follows from where the person lives alone: every way
+ * to do the job is remote within named countries, and theirs isn't one. It
+ * holds for anyone living there, unlike citizenship, or an on-site option a
+ * work authorization could open. A caller that reads the employer's own
+ * posting before an apply can cache it for that country (plan.ts
+ * CachedEligibility.fromEmployer).
+ */
+export function ruledOutByCountry(result: EligibilityResult & { restrictions: Restrictions }): boolean {
+  return result.verdict === 'ineligible' && result.code === 'outside_region' && result.restrictions.options.every((option) => option.remote)
 }
 
 // ── Jev, for what the rules leave open ───────────────────────────────────────

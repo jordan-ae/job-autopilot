@@ -121,7 +121,6 @@ interface Options {
   provider?: 'browserbase' | 'browseruse' | 'local'
   /** What the provider says the session cost, on close. */
   reportedUsd?: number | null
-  solvesCaptchas?: boolean
   openSession?: () => Promise<never>
   /** Browser time the form takes to load, on the fake clock. */
   browseMs?: number
@@ -150,7 +149,6 @@ function harness(options: Options = {}) {
         provider: options.provider ?? 'browserbase',
         sessionId: 'bb-session-1',
         inspectUrl: '',
-        solvesCaptchas: options.solvesCaptchas ?? false,
         context: {} as BrowserSession['context'],
         close: async () => {
           calls.closes++
@@ -432,42 +430,26 @@ describe('runClaimedAttempt', () => {
       expect(calls.writes[0].cost_usd).toBe(0.000333)
     })
 
-    it('waits for the solver and records a challenge it cleared', async () => {
-      let shown = true
+    it('hands the application over the moment a challenge is on screen, touching nothing', async () => {
+      let settles = 0
       const { deps, calls } = harness({
         provider: 'browseruse',
-        solvesCaptchas: true,
         openForm: async (doc) => {
+          // A reCAPTCHA checkbox: a person's to clear, never Autopilot's.
           doc.head.insertAdjacentHTML('beforeend', '<script src="https://www.google.com/recaptcha/api.js"></script>')
           doc.body.insertAdjacentHTML('beforeend', '<div class="g-recaptcha" data-sitekey="KEY"></div>')
           const driver = liveWidgets(domDriver(doc, MAVEN_URL))
-          // The solver clears the box while the run leaves the page alone.
-          return { ...driver, settle: async () => { if (shown) { doc.querySelector('.g-recaptcha')!.remove(); shown = false } } }
-        },
-      })
-      const report = await runClaimedAttempt(attempt(), deps)
-      expect(report.outcome).toBe('passed')
-      expect(report.challenge).toMatchObject({ seen: true, solved: true, kinds: ['recaptcha-v2'], waits: 1 })
-      expect(calls.writes[0].gate_results).toMatchObject({ executor: { challenge: { seen: true, solved: true } } })
-    })
-
-    it('hands the application over when the challenge is still there after waiting', async () => {
-      const { deps, calls } = harness({
-        provider: 'browseruse',
-        solvesCaptchas: true,
-        openForm: async (doc) => {
-          // A reCAPTCHA checkbox the solver never clears.
-          doc.head.insertAdjacentHTML('beforeend', '<script src="https://www.google.com/recaptcha/api.js"></script>')
-          doc.body.insertAdjacentHTML('beforeend', '<div class="g-recaptcha" data-sitekey="KEY"></div>')
-          return liveWidgets(domDriver(doc, MAVEN_URL))
+          return { ...driver, settle: async () => void settles++ }
         },
       })
       const report = await runClaimedAttempt(attempt(), deps)
       expect(report).toMatchObject({ outcome: 'blocked', status: 'blocked' })
-      expect(report.challenge).toMatchObject({ seen: true, solved: false, waits: 2 })
+      expect(report.challenge).toMatchObject({ seen: true, kinds: ['recaptcha-v2'] })
       expect(report.counts.filled).toBe(0)
+      // No solver wait: the page was classified and left as it stood.
+      expect(settles).toBe(0)
       expect(calls.writes[0]).toMatchObject({ blocked_reason: 'recaptcha-v2', executor: 'assisted' })
-      expect(calls.writes[0].error).toMatch(/did not clear after waiting/)
+      expect(calls.writes[0].error).toMatch(/asked for a person/)
       expect(calls.closes).toBe(1)
     })
   })

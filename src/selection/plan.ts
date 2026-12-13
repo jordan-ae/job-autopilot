@@ -25,7 +25,7 @@ import {
   type Applicant,
   type Verdict,
 } from './eligibility.js'
-import { acceptMatch, matchQuestions, matchState, readMatch, type Factor, type ProfileMatch } from './match.js'
+import { acceptMatch, MATCH_VERSION, matchQuestions, matchState, readMatch, type Factor, type ProfileMatch } from './match.js'
 import type { AutopilotMode, AutopilotSettings } from '../settings.js'
 
 /**
@@ -42,8 +42,9 @@ import type { AutopilotMode, AutopilotSettings } from '../settings.js'
  *   6. Jev            one call per shortlisted posting: the match questions for
  *                     every profile, plus the eligibility noul when the rules
  *                     left it open and nothing is cached
- *   7. pick           eligible first, then by match; unknown eligibility only
- *                     in review-first mode, never hands-free
+ *   7. pick           eligible first, then by match. Unknown eligibility (the
+ *                     posting doesn't say where it hires) is picked too, in
+ *                     both modes, after the certain ones; ineligible never is
  *
  * The shortlist is bounded (3× what is wanted, at most 30), which bounds the
  * Jev spend: about $0.001–0.002 a posting.
@@ -77,6 +78,8 @@ export interface PriorDecision {
 export interface CachedEligibility {
   verdict: Verdict
   probability: number | null
+  /** Read live on the employer's own posting before an apply, not by Jev from a board's copy. */
+  fromEmployer?: boolean
 }
 
 export interface PlanLimits {
@@ -303,7 +306,7 @@ export async function planSelection(input: PlanInput, deps: PlanDeps = {}): Prom
       counts.walled++
       continue
     }
-    considered.push({ job, rel, route, key: shortlistKey(rel.localScore, route, job.quality_tier) })
+    considered.push({ job, rel, route, key: shortlistKey(rel.localScore, route, job.quality_tier, !!job.found_for) })
   }
   considered.sort((a, b) => b.key - a.key)
 
@@ -324,23 +327,30 @@ export async function planSelection(input: PlanInput, deps: PlanDeps = {}): Prom
   }
   if (duplicates > 0) notes.push(`Skipped ${duplicates} repeat listing${duplicates === 1 ? '' : 's'} of a role already considered.`)
 
-  // Descriptions for the top of the list only: eligibility and Jev read them.
-  const top = considered.slice(0, limits.describeTop)
-  if (deps.loadDescriptions) {
-    const missing = top.filter((entry) => entry.job.description == null).map((entry) => entry.job.id)
-    if (missing.length > 0) {
-      const loaded = await deps.loadDescriptions(missing)
-      for (const entry of top) if (entry.job.description == null) entry.job.description = loaded.get(entry.job.id) ?? ''
-    }
+  // Descriptions a batch at a time: eligibility and Jev read them.
+  const describe = async (batch: Considered[]) => {
+    if (!deps.loadDescriptions) return
+    const missing = batch.filter((entry) => entry.job.description == null).map((entry) => entry.job.id)
+    if (missing.length === 0) return
+    const loaded = await deps.loadDescriptions(missing)
+    for (const entry of batch) if (entry.job.description == null) entry.job.description = loaded.get(entry.job.id) ?? ''
   }
 
-  // 3–5. Caps, eligibility and budget, walking down until the shortlist is full.
+  // 3–5. Caps, eligibility and budget, walking down until the shortlist is
+  // full — past the first batch when it runs dry. Seen 12-02: for one
+  // applicant 117 of the top 120 hired elsewhere, and the other
+  // 241 postings that fit their roles were never looked at.
   const shortlistSize = Math.min(limits.maxShortlist, Math.ceil(input.wanted * limits.shortlistFactor))
   const perCompany = new Map<string, number>()
   type Short = Considered & { eligibility: Verdict; eligibilityReason: string; askEligibility: boolean; reuse: PriorDecision | null }
   const shortlist: Short[] = []
-  for (const entry of top) {
+  let described = 0
+  for (const [index, entry] of considered.entries()) {
     if (shortlist.length >= shortlistSize) break
+    if (index >= described) {
+      await describe(considered.slice(index, index + limits.describeTop))
+      described = index + limits.describeTop
+    }
     const { job } = entry
     const earlier = prior.get(job.id)
     const sameBasis = Boolean(earlier && earlier.signature === input.signature)
@@ -366,8 +376,12 @@ export async function planSelection(input: PlanInput, deps: PlanDeps = {}): Prom
     let eligibility: Verdict = rules.verdict
     let eligibilityReason = rules.reasons.join('; ')
     let askEligibility = false
-    if (rules.verdict === 'unknown' && rules.needsJev && country) {
-      const cached = eligibilityCache.get(job.id)
+    const cached = eligibilityCache.get(job.id)
+    if (cached?.fromEmployer && cached.verdict === 'ineligible') {
+      // The employer's own posting, read live before an apply, outranks the board's copy.
+      eligibility = 'ineligible'
+      eligibilityReason = `the employer's own posting doesn't hire in ${country}`
+    } else if (rules.verdict === 'unknown' && rules.needsJev && country) {
       if (cached) {
         eligibility = cached.verdict
         eligibilityReason = `${eligibilityReason}; Jev read the posting: ${cached.verdict}${cached.probability != null ? ` (${cached.probability.toFixed(2)})` : ''}`
@@ -378,12 +392,6 @@ export async function planSelection(input: PlanInput, deps: PlanDeps = {}): Prom
       skip(job, 'ineligible', eligibilityReason)
       continue
     }
-    if (eligibility === 'unknown' && !askEligibility && input.mode === 'hands_free') {
-      counts.unknown++
-      skip(job, 'eligibility_unknown', `${eligibilityReason}; hands-free applies only where you are sure to be eligible`)
-      continue
-    }
-
     if (entry.route === 'agent' && !agentAffordable(input.budget, 0)) {
       skip(job, 'budget', "needs the browser agent and this month's compute budget is used up")
       continue
@@ -491,20 +499,16 @@ export async function planSelection(input: PlanInput, deps: PlanDeps = {}): Prom
       skip(job, verdict.code, `${verdict.reason}${match.reason ? ` — ${match.reason}` : ''}`, extra)
       continue
     }
-    if (entry.eligibility === 'unknown') {
-      counts.unknown++
-      if (input.mode === 'hands_free') {
-        skip(job, 'eligibility_unknown', `${entry.eligibilityReason}; hands-free applies only where you are sure to be eligible`, extra)
-        continue
-      }
-    } else counts.eligible++
+    // Unknown goes ahead in either mode, ranked after the certain ones below.
+    if (entry.eligibility === 'unknown') counts.unknown++
+    else counts.eligible++
     accepted.push({
       job,
       profileId: best!.profileId,
       matchScore: best!.score,
       confidence: best!.confidence,
       factors: best!.factors,
-      reason: `${match.reason}; ${entry.eligibility === 'eligible' ? 'eligible' : 'eligibility unconfirmed — check before approving'}: ${entry.eligibilityReason}`.slice(0, 500),
+      reason: `${match.reason}; ${entry.eligibility === 'eligible' ? 'eligible' : 'eligibility not confirmed'}: ${entry.eligibilityReason}`.slice(0, 500),
       eligibility: entry.eligibility,
       eligibilityReason: entry.eligibilityReason,
       route: entry.route,
@@ -558,6 +562,7 @@ export async function planSelection(input: PlanInput, deps: PlanDeps = {}): Prom
  */
 export function selectionSignature(profiles: TargetProfile[], applicant: Applicant): string {
   const basis = {
+    scoring: MATCH_VERSION,
     profiles: [...profiles].sort((a, b) => a.id.localeCompare(b.id)).map((profile) => ({ id: profile.id, targeting: profile.targeting })),
     country: applicant.country,
     citizenship: [...applicant.citizenship].sort(),

@@ -83,7 +83,6 @@ function harness(options: Partial<RunOptions> = {}) {
     provider: 'local',
     sessionId: '',
     inspectUrl: '',
-    solvesCaptchas: false,
     context: {} as BrowserSession['context'],
     close: async () => ({ costUsd: null }),
   })

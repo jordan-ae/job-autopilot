@@ -2,7 +2,7 @@ import type { Page } from 'playwright-core'
 import type { BrowserSession } from '../browser/provider.js'
 import type { PostingRef } from 'ats-form-fill'
 import { playwrightDriver, type FormDriver } from '../executor/driver.js'
-import { classifyApplyTarget, refFromUrl } from './target.js'
+import { classifyApplyTarget, jobBoardOf, refFromUrl } from './target.js'
 import { detectWall, PAGE_SNAPSHOT_JS, type PageSnapshot, type SnapshotControl, type Wall } from './walls.js'
 
 /**
@@ -71,7 +71,7 @@ export function looksLikeApplication(page: PageSnapshot): boolean {
   return page.inputs.length >= 3 && about.length >= 2
 }
 
-const NEVER = /\b(save|saved|share|alert|similar|later|refer|subscribe|newsletter|sign ?in|log ?in|sign ?up|register|create account|with linkedin|with indeed|with google|autofill|upload resume|use my last|cookie|privacy|filter|search|apply to (yc|y combinator))\b/i
+const NEVER = /\b(easy apply|quick apply|1-click apply|one-click apply|save|saved|share|alert|similar|later|refer|subscribe|newsletter|sign ?in|log ?in|sign ?up|register|create account|with linkedin|with indeed|with google|autofill|upload resume|use my last|cookie|privacy|filter|search|apply to (yc|y combinator))\b/i
 /** Links that are never a job's application: YC's own accelerator application, HN's footer. */
 const NEVER_HOSTS = /(^|\.)ycombinator\.com$/
 const APPLY_EXACT = /^(apply|apply now|apply here|apply for (this )?(job|role|position)|apply on (the )?(company|employer)('s)? (site|website)|apply manually|start (your )?application|continue to application|i'?m interested)$/i
@@ -141,6 +141,12 @@ export async function navigateToForm(page: NavPage, startUrl: string, maxHops = 
       return { kind: 'wall', wall, url: snap.url, hops }
     }
     if (looksLikeApplication(snap)) {
+      // A board's own apply form (Easy Apply and the like) is never one to
+      // fill: applications are made only on the employer's site.
+      if (jobBoardOf(snap.url)) {
+        note('stop: application form on a job board')
+        return { kind: 'lost', detail: `job board: ${hostOf(snap.url)}`, url: snap.url, hops }
+      }
       const multiStep = looksMultiStep(snap)
       note(multiStep ? 'stop: application form, first of several pages' : 'stop: application form')
       return { kind: 'form', driver: await page.driver(), url: snap.url, host: hostOf(snap.url), multiStep, hops }

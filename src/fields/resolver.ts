@@ -18,7 +18,7 @@ import {
 } from './computed.js'
 import { countryByCode, countryFromLocation, detectRegion, EU_MEMBERS, regionInText } from './countries.js'
 import { EEO_DECLINE, effectiveMode, fieldByKey, type AutofillMode, type CanonicalField } from './registry.js'
-import { salaryForQuestion } from './salary.js'
+import { salaryInAskedTerms, wrongCurrency } from './salary.js'
 import { findDeclineOption, fingerprintQuestion, jobFingerprint, namesCompany } from './text.js'
 
 /**
@@ -444,8 +444,23 @@ function directValue(field: CanonicalField, ctx: ResolveContext, question: Quest
       const worked = (resume?.experience ?? []).some((job) => job.company && namesCompany(job.company, ctx.company))
       return worked ? { value: true, layer: 'resume' } : null
     }
+    case 'currently_employed_here': {
+      // The CV is the applicant's current record: its ongoing job says where
+      // they work now, and no CV means no answer. Names are matched both ways
+      // and against the question, since a board's slug ("Fernwoodhealth")
+      // is often longer than the name the form and the CV use ("Fernwood").
+      const jobs = resume?.experience ?? []
+      if (!jobs.some((job) => job.company?.trim())) return null
+      const here = (company: string) =>
+        Boolean(company?.trim()) && (namesCompany(company, ctx.company) || namesCompany(ctx.company, company) || namesCompany(question.label, company))
+      const ongoing = jobs.filter((job) => parseCvDate(job.endDate) === 'present' || (!job.endDate?.trim() && Boolean(parseCvDate(job.startDate))))
+      const now = ongoing.length ? ongoing : [currentJob(jobs, today)].filter((job): job is NonNullable<typeof job> => Boolean(job))
+      return { value: now.some((job) => here(job.company)), layer: 'resume' }
+    }
     case 'notice_period':
-      return p.notice_period_days == null ? null : { value: String(p.notice_period_days), layer: 'identity' }
+      // As a duration, so a range option ("Up to 4 weeks") can be fitted to
+      // it; a number box still takes the 30.
+      return p.notice_period_days == null ? null : { value: `${p.notice_period_days} days`, layer: 'identity' }
     case 'earliest_start_date':
       return column(p.earliest_start_date)
     case 'desired_salary':
@@ -456,7 +471,7 @@ function directValue(field: CanonicalField, ctx: ResolveContext, question: Quest
     case 'requires_sponsorship':
     case 'work_authorized_without_sponsorship':
     case 'open_to_contractor': {
-      const { region } = detectRegion(text, ctx.job?.location)
+      const { region } = detectRegion(text, ctx.job?.location, question.options)
       const attribute: AuthAttribute =
         field.key === 'requires_sponsorship' ? 'needs_sponsorship' : field.key === 'open_to_contractor' ? 'open_to_contractor_eor' : 'authorized'
       if (field.key === 'work_authorized_without_sponsorship') {
@@ -552,6 +567,12 @@ export function resolveQuestion(
     return resolveEeo(field, ctx, classification!, question, mode)
   }
 
+  // A figure in a currency the question did not ask for is never given, from
+  // any layer: converting is not ours to guess, so the applicant is asked
+  // (12-03: a stored "42000 USD" was sent into a question asking for EUR).
+  const asked = `${question.label} ${question.description ?? ''}`
+  const inAskedCurrency = (value: RawValue): boolean => typeof value !== 'string' || !wrongCurrency(asked, value)
+
   // What the applicant once wrote about another employer stays there.
   const namesEmployer = namesCompany(question.label, ctx.company)
   const bank = namesEmployer ? {} : (ctx.profile.custom_answers ?? {})
@@ -562,7 +583,7 @@ export function resolveQuestion(
     // Still honour what the user wrote for this exact question: blank means
     // "don't make something up", not "ignore what I told you".
     const own = bank[fingerprint]
-    if (own && userOwned(meta[fingerprint]) && usableHere(meta[fingerprint], field, jobId)) {
+    if (own && userOwned(meta[fingerprint]) && usableHere(meta[fingerprint], field, jobId) && inAskedCurrency(own)) {
       return { classification, value: own, layer: 'question', bankKey: fingerprint }
     }
     return none(classification, 'mode_blank')
@@ -572,33 +593,38 @@ export function resolveQuestion(
   // field depends on it) — given earlier in this application's life.
   const fullBank = ctx.profile.custom_answers ?? {}
   const scopedKey = jobId ? jobFingerprint(fingerprint, jobId) : null
-  if (scopedKey && fullBank[scopedKey]) {
+  if (scopedKey && fullBank[scopedKey] && inAskedCurrency(fullBank[scopedKey])) {
     return { classification, value: fullBank[scopedKey], layer: userOwned(meta[scopedKey]) ? 'question' : 'answer_bank', bankKey: scopedKey }
   }
 
   // 2. The user's own answer to this exact wording.
   const own = bank[fingerprint]
-  if (own && userOwned(meta[fingerprint]) && usableHere(meta[fingerprint], field, jobId)) {
+  if (own && userOwned(meta[fingerprint]) && usableHere(meta[fingerprint], field, jobId) && inAskedCurrency(own)) {
     return { classification, value: own, layer: 'question', bankKey: fingerprint }
   }
 
   if (field) {
     // 3. A resume profile's override.
-    // A salary is restated in the period the form asks for (monthly → annual).
-    const asked = `${question.label} ${question.description ?? ''}`
-    const inPeriod = (value: RawValue): RawValue => (field.key === 'desired_salary' && typeof value === 'string' ? salaryForQuestion(value, asked) : value)
+    // A salary is restated in the period the form asks for (monthly → annual),
+    // and only in the currency it asks for; null when it is in another one.
+    const inTerms = (value: RawValue): RawValue | null => {
+      if (field.key === 'desired_salary' && typeof value === 'string') return salaryInAskedTerms(value, asked)
+      return inAskedCurrency(value) ? value : null
+    }
     const override = ctx.overrides?.[field.key]
-    if (present(override)) return { classification, value: inPeriod(override), layer: 'override' }
+    const overridden = present(override) ? inTerms(override) : null
+    if (overridden != null) return { classification, value: overridden, layer: 'override' }
 
     // 4–6. Identity, computed, resume.
     const direct = directValue(field, ctx, question, classification!.entryIndex ?? 0)
-    if (direct) {
+    const directInTerms = direct ? inTerms(direct.value) : null
+    if (direct && directInTerms != null) {
       return {
         classification,
-        value: inPeriod(direct.value),
+        value: directInTerms,
         layer: direct.layer,
         ...(direct.countryCode ? { countryCode: direct.countryCode } : {}),
-        ...(field.perRegion ? { region: direct.region ?? detectRegion(`${question.label} ${question.description ?? ''}`, ctx.job?.location).region } : {}),
+        ...(field.perRegion ? { region: direct.region ?? detectRegion(asked, ctx.job?.location, question.options).region } : {}),
       }
     }
 
@@ -606,7 +632,8 @@ export function resolveQuestion(
     // still take a field-level answer ("How did you hear about Acme?" →
     // "LinkedIn"): per-employer fields only ever match their own job's entry.
     const byField = bankByField(ctx, field)
-    if (byField) return { classification, value: byField.value, layer: 'answer_bank', bankKey: byField.key }
+    const byFieldInTerms = byField ? inTerms(byField.value) : null
+    if (byField && byFieldInTerms != null) return { classification, value: byFieldInTerms, layer: 'answer_bank', bankKey: byField.key }
 
     // 7a'. Nothing stored for "how did you hear", but the application says
     // which board the posting was found on: say so — the honest choice the
@@ -619,15 +646,15 @@ export function resolveQuestion(
   // 7b. The bank, by near-identical wording. An agent answer still waiting for
   // review is offered here too: it is the user's data until they say otherwise.
   const exactAgent = bank[fingerprint]
-  if (exactAgent && usableHere(meta[fingerprint], field, jobId)) {
+  if (exactAgent && usableHere(meta[fingerprint], field, jobId) && inAskedCurrency(exactAgent)) {
     return { classification, value: exactAgent, layer: 'answer_bank', bankKey: fingerprint }
   }
   if (!field?.perEmployer) {
     const similar = findSimilarAnswer(fingerprint, bank)
-    if (similar) return { classification, value: similar.value, layer: 'answer_bank', bankKey: similar.key }
+    if (similar && inAskedCurrency(similar.value)) return { classification, value: similar.value, layer: 'answer_bank', bankKey: similar.key }
   }
 
-  return none(classification, field ? 'no_data' : 'unmapped', field?.perRegion ? { region: detectRegion(`${question.label} ${question.description ?? ''}`, ctx.job?.location).region } : {})
+  return none(classification, field ? 'no_data' : 'unmapped', field?.perRegion ? { region: detectRegion(asked, ctx.job?.location, question.options).region } : {})
 }
 
 /** The registry field for a key, for callers holding a key from storage. */

@@ -20,7 +20,9 @@ import type { PostingRef } from 'ats-form-fill'
  * - `login`: a site that wants the applicant's own login there (an
  *   aggregator, YC's Work at a Startup). Handed back.
  * - `listing`: a page that describes the job and links elsewhere to apply (a
- *   remote board, an HN thread). Worth following.
+ *   remote board, an HN thread). A job board: never a place to apply, and not
+ *   a start either (start.ts), unless its description names the employer's
+ *   own form.
  * - `open`: anything else, usually the employer's own careers page. Worth
  *   opening; what it shows decides.
  */
@@ -55,12 +57,15 @@ const LOGIN_HOSTS: Array<[RegExp, string]> = [
   [/(^|\.)dice\.com$/, 'dice'],
   [/(^|\.)monster\.com$/, 'monster'],
   [/(^|\.)clearancejobs\.com$/, 'clearancejobs'],
+  // Its apply button is locked behind a job-seeker account there: 4 of 4
+  // runs in Arkoo (12-02/03) found no apply control. A posting that names the
+  // employer's own form still goes there (start.ts agentStartFrom).
+  [/(^|\.)weworkremotely\.com$/, 'weworkremotely'],
 ]
 
 /** Pages that describe a job and link elsewhere to apply. */
 const LISTING_HOSTS: Array<[RegExp, string]> = [
   [/^news\.ycombinator\.com$/, 'hn'],
-  [/(^|\.)weworkremotely\.com$/, 'weworkremotely'],
   [/(^|\.)remoteok\.(com|io)$/, 'remoteok'],
   [/(^|\.)remotive\.(com|io)$/, 'remotive'],
   [/(^|\.)himalayas\.app$/, 'himalayas'],
@@ -70,7 +75,38 @@ const LISTING_HOSTS: Array<[RegExp, string]> = [
   [/(^|\.)jobicy\.com$/, 'jobicy'],
   [/(^|\.)learn4good\.com$/, 'learn4good'],
   [/(^|\.)trabajo\.org$/, 'trabajo'],
+  [/(^|\.)realworkfromanywhere\.com$/, 'rwfa'],
+  [/(^|\.)workingnomads\.(com|co)$/, 'workingnomads'],
+  [/(^|\.)scouthappy\.com$/, 'scouthappy'],
+  [/(^|\.)cryptojobslist\.com$/, 'cryptojobslist'],
+  [/(^|\.)devtooljobs\.com$/, 'devtooljobs'],
+  [/(^|\.)berlinstartupjobs\.com$/, 'berlinstartupjobs'],
+  [/(^|\.)adzuna\.[a-z.]+$/, 'adzuna'],
+  [/(^|\.)ycombinator\.com$/, 'yc'],
 ]
+
+/**
+ * A job board or aggregator: where a job is listed, never where Autopilot
+ * applies. Applications are made only on the employer's own site (Arkoo,
+ * 2026-12-03). Every login site and every listing site; null for anything
+ * else (an employer's site, an ATS). Takes a URL or a bare host.
+ */
+export function jobBoardOf(urlOrHost: string): string | null {
+  const host = (parse(urlOrHost)?.hostname ?? urlOrHost).trim().toLowerCase().replace(/^www\./, '')
+  if (!host) return null
+  for (const [pattern, site] of LOGIN_HOSTS) if (pattern.test(host)) return site
+  for (const [pattern, site] of LISTING_HOSTS) if (pattern.test(host)) return site
+  return null
+}
+
+export function isJobBoardHost(urlOrHost: string): boolean {
+  return jobBoardOf(urlOrHost) !== null
+}
+
+/** A board's name for people. */
+export function boardName(site: string): string {
+  return SITE_NAMES[site] ?? site
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -150,6 +186,7 @@ const SYSTEM_NAMES: Record<AccountSystem, string> = {
 
 const SITE_NAMES: Record<string, string> = {
   linkedin: 'LinkedIn',
+  weworkremotely: 'We Work Remotely',
   ziprecruiter: 'ZipRecruiter',
   indeed: 'Indeed',
   glassdoor: 'Glassdoor',
@@ -158,6 +195,24 @@ const SITE_NAMES: Record<string, string> = {
   dice: 'Dice',
   monster: 'Monster',
   clearancejobs: 'ClearanceJobs',
+  hn: 'Hacker News',
+  remoteok: 'Remote OK',
+  remotive: 'Remotive',
+  himalayas: 'Himalayas',
+  bebee: 'beBee',
+  jobleads: 'JobLeads',
+  arbeitnow: 'Arbeitnow',
+  jobicy: 'Jobicy',
+  learn4good: 'Learn4Good',
+  trabajo: 'Trabajo.org',
+  rwfa: 'Real Work From Anywhere',
+  workingnomads: 'Working Nomads',
+  scouthappy: 'ScoutHappy',
+  cryptojobslist: 'CryptoJobsList',
+  devtooljobs: 'DevToolJobs',
+  berlinstartupjobs: 'Berlin Startup Jobs',
+  adzuna: 'Adzuna',
+  yc: 'Y Combinator',
 }
 
 /** The hand-back sentence for a walled target, as the attempt's `error`. */

@@ -9,7 +9,9 @@ import { effectiveMode } from '../settings.js'
 import type { Store } from '../store/types.js'
 import { trackedKey, type History, type PoolJob, type Route, type TargetProfile } from './candidates.js'
 import type { Applicant as EligibilityFacts } from './eligibility.js'
+import { pickProfileForJob, type ProfilePick } from './pickProfile.js'
 import { planSelection, selectionSignature, type Plan } from './plan.js'
+import { defaultTitleExpandDeps, withTitleFamilies, type TitleExpandDeps } from './titleFamilies.js'
 
 /**
  * Selection wired to a Store: which of a list of postings Autopilot would
@@ -57,6 +59,7 @@ export function poolJob(raw: Partial<PoolJob> & { apply_url: string }, index = 0
     ats: ref?.ats ?? raw.ats ?? '',
     ats_job_id: ref ? `${ref.board}:${ref.jobId}` : (raw.ats_job_id ?? ''),
     found_on: raw.found_on ?? null,
+    ...(raw.found_for ? { found_for: raw.found_for } : {}),
   }
 }
 
@@ -68,11 +71,16 @@ export async function selectJobs(input: {
   wanted?: number
   now?: Date
   decide?: typeof decide
+  /** Related titles for the targets (titleFamilies.ts). Default: the fixed families, plus the LLM when one is configured. */
+  titles?: TitleExpandDeps
 }): Promise<Plan> {
   const { store, applicant } = input
   const now = input.now ?? new Date()
-  const profiles: TargetProfile[] = applicant.targeting.map(({ id, name, ...targeting }) => ({ id, name, targeting }))
+  const profiles = targetProfiles(applicant)
   if (profiles.length === 0) throw new Error('the profile has no "targeting": say what to look for first')
+  // Search by what the targets mean, not their exact words. The signature
+  // stays on the saved targets: related titles are search-only.
+  const searchProfiles = await withTitleFamilies(profiles, input.titles ?? defaultTitleExpandDeps)
 
   const attempts = await store.listAttempts(applicant.userId)
   const postings = new Map<string, { company: string; role: string }>()
@@ -104,7 +112,7 @@ export async function selectJobs(input: {
       now,
       applicant: facts,
       settings: applicant.settings,
-      profiles,
+      profiles: searchProfiles,
       jobs: input.jobs,
       history,
       wanted: input.wanted ?? applicant.settings.dailyTarget,
@@ -113,6 +121,44 @@ export async function selectJobs(input: {
       caps: { perCompany30d: env.autopilotCompanyCap },
       routeOf,
       signature: selectionSignature(profiles, facts),
+    },
+    input.decide ? { decide: input.decide } : {},
+  )
+}
+
+/** The applicant's resume profiles as selection reads them. */
+function targetProfiles(applicant: Applicant): TargetProfile[] {
+  return applicant.targeting.map(({ id, name, ...targeting }) => ({ id, name, targeting }))
+}
+
+/**
+ * The profile to apply under when the applicant names one job themselves
+ * (outside a planned run): pickProfileForJob (pickProfile.ts) on the same
+ * profiles, title families and budget a selection run reads. Null when the
+ * applicant has no targeting profile.
+ */
+export async function profileForJob(input: {
+  store: Store
+  applicant: Applicant
+  job: PoolJob
+  now?: Date
+  decide?: typeof decide
+  titles?: TitleExpandDeps
+}): Promise<ProfilePick | null> {
+  const { store, applicant, job } = input
+  const now = input.now ?? new Date()
+  const profiles = targetProfiles(applicant)
+  if (profiles.length < 2) return pickProfileForJob({ job, profiles, settings: applicant.settings, prior: null, signature: '', canAsk: false })
+  const searchProfiles = await withTitleFamilies(profiles, input.titles ?? defaultTitleExpandDeps)
+  const spent = await monthlyComputeSpend(store, applicant.userId, now)
+  return pickProfileForJob(
+    {
+      job,
+      profiles: searchProfiles,
+      settings: applicant.settings,
+      prior: null,
+      signature: selectionSignature(profiles, eligibilityFacts(applicant)),
+      canAsk: spent < env.autopilotMonthlyBudgetUsd,
     },
     input.decide ? { decide: input.decide } : {},
   )

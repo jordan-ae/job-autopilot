@@ -196,6 +196,15 @@ export function regionInText(text: string): string | null {
   return null
 }
 
+/** Every country (ISO2), and `EU`, named anywhere in `text`. */
+export function regionsInText(text: string): Set<string> {
+  const found = new Set<string>()
+  if (!text) return found
+  if (EU_PATTERN.test(text)) found.add('EU')
+  for (const { code, pattern } of MATCHERS) if (pattern.test(text)) found.add(code)
+  return found
+}
+
 /** True when a question leaves the country to the job: "in the country where
  * the job is located", "in this location". */
 export function refersToJobLocation(text: string): boolean {
@@ -204,11 +213,25 @@ export function refersToJobLocation(text: string): boolean {
 
 /**
  * The region a work-authorization question is about: the one it names, else
- * the job's, else null. A remote job with no country ("Remote") stays null.
+ * the one its choices all name, else the job's, else null. A remote job with
+ * no country ("Remote") stays null.
+ *
+ * The choices matter: a Lever card titled just "Work Authorization" with the
+ * choices "Yes, I am authorized to work in the United States" / "No, …" is a
+ * US question. Read as one naming no country, an applicant whose only row was
+ * another country was answered "Yes" (12-03).
  */
-export function detectRegion(question: string, jobLocation?: string | null): { region: string | null; via: 'question' | 'job' | null } {
+export function detectRegion(
+  question: string,
+  jobLocation?: string | null,
+  options?: string[],
+): { region: string | null; via: 'question' | 'options' | 'job' | null } {
   const named = regionInText(question)
   if (named) return { region: named, via: 'question' }
+  const inOptions = new Set(
+    (options ?? []).map((option) => (typeof option === 'string' ? regionInText(option) : null)).filter((code): code is string => Boolean(code)),
+  )
+  if (inOptions.size === 1) return { region: [...inOptions][0], via: 'options' }
   const fromJob = jobLocation ? regionInText(jobLocation) : null
   if (fromJob) return { region: fromJob, via: 'job' }
   return { region: null, via: null }

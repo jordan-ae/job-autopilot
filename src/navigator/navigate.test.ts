@@ -121,6 +121,14 @@ describe('navigateToForm', () => {
     expect(browser.pressed).toEqual([])
   })
 
+  it("never treats a board's own form as one to fill (12-03)", async () => {
+    const boardForm = page({ ...EMPLOYER_FORM, url: 'https://www.realworkfromanywhere.com/jobs/x/apply' })
+    const result = await navigateToForm(fakePage([boardForm]), boardForm.url)
+    expect(result).toMatchObject({ kind: 'lost', detail: expect.stringMatching(/^job board/) })
+    // Nor presses Easy Apply.
+    expect(controlScore(control({ text: 'Easy Apply' }), 'https://www.linkedin.com/jobs/view/1')).toBe(0)
+  })
+
   it('hands a link to a fill-engine form to the normal run without opening it', async () => {
     const listing = page({ url: 'https://news.ycombinator.com/item?id=1', controls: [control({ text: 'Apply here', href: 'https://jobs.ashbyhq.com/acme/5db01aa4-92eb-4796-bd7e-446ea98402f2' })] })
     const browser = fakePage([listing])

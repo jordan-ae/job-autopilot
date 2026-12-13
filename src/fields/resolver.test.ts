@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { coerce, fillAnswers } from '../plan/answers.js'
 import type { ApplicationProfile, ApplyQuestion, ResumeFacts } from '../types.js'
 import { ageOn, currentJob, numericOption, parseCvDate, parsePhone, splitName, yearsOfExperience } from './computed.js'
-import { countryOption, detectRegion, regionInText } from './countries.js'
+import { countryOption, detectRegion, regionInText, regionsInText } from './countries.js'
 import { CANONICAL_FIELDS, EEO_CATEGORIES, FIELD_TABS, effectiveMode, fieldByKey } from './registry.js'
 import { resolveQuestion, type ResolveContext } from './resolver.js'
-import { fieldFingerprint, findDeclineOption, jobFingerprint } from './text.js'
+import { currencyAsked, salaryInAskedTerms, wrongCurrency } from './salary.js'
+import { fieldFingerprint, findDeclineOption, fingerprintQuestion, jobFingerprint } from './text.js'
 
 const TODAY = new Date('2026-10-20T00:00:00Z')
 
@@ -66,10 +67,10 @@ const resolve = (label: string, extra: Partial<Parameters<typeof resolveQuestion
   resolveQuestion({ label, ...extra }, context)
 
 describe('the registry', () => {
-  it('names 80–120 fields, each once, each on a tab', () => {
+  it('names 80–130 fields, each once, each on a tab', () => {
     const keys = CANONICAL_FIELDS.map((field) => field.key)
     expect(keys.length).toBeGreaterThanOrEqual(80)
-    expect(keys.length).toBeLessThanOrEqual(120)
+    expect(keys.length).toBeLessThanOrEqual(130)
     expect(new Set(keys).size).toBe(keys.length)
     const tabs = new Set(FIELD_TABS.map((tab) => tab.id))
     for (const field of CANONICAL_FIELDS) expect(tabs.has(field.tab), field.key).toBe(true)
@@ -149,6 +150,26 @@ describe('computed fields', () => {
     expect(resolve('Have you previously worked at Acme?').value).toBeNull()
   })
 
+  it('answers "are you a current employee here?" from the CV’s current job (12-01)', () => {
+    // The board's slug is longer than the name the form uses.
+    const asked = resolve('Are you currently a Fernwood employee?', { kind: 'select', options: ['Yes', 'No'] }, ctx({ company: 'Fernwoodhealth' }))
+    expect(asked.classification?.field.key).toBe('currently_employed_here')
+    expect(asked.value).toBe(false)
+    expect(resolve('Are you currently employed by Tokopedia?', {}, ctx({ company: 'Tokopedia' })).value).toBe(true)
+    expect(resolve('Do you currently work at Fernwood?', {}, ctx({ company: 'Fernwood' })).value).toBe(false)
+    // A past job there is not a current one.
+    expect(resolve('Are you a current Gojek employee?', {}, ctx({ company: 'Gojek' })).value).toBe(false)
+    // Questions that look alike are not this one.
+    expect(resolve('Are you currently a federal government employee?').classification?.field.key).not.toBe('currently_employed_here')
+    expect(resolve('Are you currently employed?').classification?.field.key).not.toBe('currently_employed_here')
+    // No CV, no answer.
+    expect(resolve('Are you currently an Acme employee?', {}, ctx({ resume: null })).value).toBeNull()
+  })
+
+  it('gives a notice period as a duration, so range choices can take it', () => {
+    expect(resolve('What is your notice period?').value).toBe('30 days')
+  })
+
   it('snaps numbers onto range options', () => {
     expect(numericOption(['Under 30', '30-39', '40-49', '60 or older'], 26)).toBe('Under 30')
     expect(numericOption(['Under 30', '30-39', '40-49', '60 or older'], 61)).toBe('60 or older')
@@ -195,6 +216,23 @@ describe('work authorization, per country', () => {
   it('combines both rows for "without sponsorship"', () => {
     expect(resolve('Are you eligible to work in the US without sponsorship indefinitely?').value).toBe(false)
     expect(resolve('Are you eligible to work in Singapore without sponsorship?').value).toBe(true)
+  })
+
+  it('takes the country from the choices when only they name it (12-03)', () => {
+    // An applicant in Kenya whose only row is Kenya: "Work Authorization"
+    // with US-worded choices is a US question, not "every row agrees, so yes".
+    const kenya = ctx({
+      profile: profile({ country: 'KE', citizenship: ['KE'], work_authorizations: [{ region: 'KE', authorized: true, needs_sponsorship: true, open_to_contractor_eor: true }] }),
+      job: { location: 'Remote' },
+    })
+    const options = ['Yes, I am authorized to work in the United States', 'No, I am not authorized to work in the United States']
+    expect(detectRegion('Work Authorization', 'Remote', options)).toEqual({ region: 'US', via: 'options' })
+    const result = resolve('Work Authorization', { kind: 'radio', options }, kenya)
+    expect(result.value).toBeNull()
+    expect(result.region).toBe('US')
+    // Choices naming several countries don't pick one.
+    expect(detectRegion('Where can you work?', 'Remote', ['United States', 'Canada'])).toEqual({ region: null, via: null })
+    expect([...regionsInText('Remote in the United States or Canada, or the EU')].sort()).toEqual(['CA', 'EU', 'US'])
   })
 
   it('falls back to the single legacy answer only for a question naming no country', () => {
@@ -380,5 +418,36 @@ describe('a salary in the period the form asks for', () => {
   it('leaves a figure with no stated period, or a question with none, exactly as it is', () => {
     expect(resolveQuestion(ask('What is your expected annual salary?'), withPay('3500 USD')).value).toBe('3500 USD')
     expect(resolveQuestion(ask('Salary expectations'), withPay('3500 USD per month')).value).toBe('3500 USD per month')
+  })
+})
+
+describe('salary in the currency the question asks for (12-03)', () => {
+  const base = { company: 'Northwind', job: { id: 'job-1' }, today: TODAY }
+  const ask = (label: string) => ({ label, key: 'q', ats: 'ashby', kind: 'text' })
+
+  it('restates the period, refuses another currency', () => {
+    expect(salaryInAskedTerms('3500 USD per month', 'What are your annual salary expectations in USD?')).toBe('42000 USD')
+    expect(salaryInAskedTerms('42000 USD', 'What are your annual pay expectations (please specify in EUR)')).toBeNull()
+    expect(salaryInAskedTerms('42000 USD', 'Expected salary (€)')).toBeNull()
+    expect(salaryInAskedTerms('42000 USD', 'Expected salary?')).toBe('42000 USD')
+    expect(currencyAsked('Salary expectations in CAD ($)')).toBe('CAD')
+    expect(wrongCurrency('Expected salary in EUR', '39,000 EUR')).toBe(false)
+    expect(wrongCurrency('Expected salary?', '42000 USD')).toBe(false)
+    expect(wrongCurrency('Expected salary in EUR', '42000 USD')).toBe(true)
+  })
+
+  it('never answers in another currency, from any layer', () => {
+    const label = 'What are your annual pay expectations (please specify in EUR)'
+    // The profile's own figure (USD) is not converted: asked.
+    expect(resolveQuestion(ask(label), { ...base, profile: profile() }).value).toBeNull()
+    // Nor a profile override.
+    expect(resolveQuestion(ask(label), { ...base, profile: profile({ desired_salary: null }), overrides: { desired_salary: '42000 USD' } }).value).toBeNull()
+    // Nor the applicant's own banked answer to this very wording.
+    const fingerprint = fingerprintQuestion(label, 'Northwind')
+    const banked = profile({ desired_salary: null, custom_answers: { [fingerprint]: '42000 USD' } })
+    expect(resolveQuestion(ask(label), { ...base, profile: banked }).value).toBeNull()
+    // A figure in the currency asked for is given.
+    const inEuros = profile({ desired_salary: null, custom_answers: { [fingerprint]: '39000 EUR' } })
+    expect(resolveQuestion(ask(label), { ...base, profile: inEuros }).value).toBe('39000 EUR')
   })
 })

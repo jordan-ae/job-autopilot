@@ -8,7 +8,7 @@ import type { FillResult } from 'ats-form-fill'
 import type { FormAts } from 'ats-form-fill'
 import type { ApplicationProfile, ApplyQuestion } from '../types.js'
 import { domDriver, type FormDriver } from './driver.js'
-import { askQuestions, decideGates, type GateDecision } from './gates.js'
+import { askQuestions, decideGates, onFormHost, type GateDecision } from './gates.js'
 import { runPage, type PageRun, type PageRunInput } from './pageRun.js'
 
 /**
@@ -123,7 +123,6 @@ async function run(
     profile?: ApplicationProfile
     wrap?: (driver: FormDriver, doc: Document) => FormDriver
     edit?: (doc: Document) => void
-    challengeWait?: PageRunInput['challengeWait']
   } = {},
 ) {
   const doc = parse(fixture.html)
@@ -131,7 +130,7 @@ async function run(
   const submits = watchSubmits(doc)
   const base = liveWidgets(domDriver(doc, fixture.url))
   const driver = options.wrap ? options.wrap(base, doc) : base
-  const pageRun = await runPage(driver, { ...input(fixture, options.questions, options.profile), challengeWait: options.challengeWait })
+  const pageRun = await runPage(driver, input(fixture, options.questions, options.profile))
   return { doc, submits, pageRun, decision: decideGates(pageRun) }
 }
 
@@ -258,6 +257,26 @@ describe('executor gates on a page that misbehaves', () => {
     expect(decision.gates.readback.items).toEqual([expect.objectContaining({ key: 'location', why: 'no suggestions for "Berlin, Germany"' })])
   })
 
+  it('asks the questions only the applicant can answer before handing back over a typeahead (12-01)', async () => {
+    const failCombos = (driver: FormDriver): FormDriver => ({
+      ...driver,
+      fillField: async (field, value, options) =>
+        field.kind === 'combobox' ? { key: field.key, ok: false, observed: '', reason: `no option "${String(value)}"` } : driver.fillField(field, value, options),
+    })
+    let checked = 0
+    for (const fixture of fixtures) {
+      const plain = await run(fixture)
+      if (plain.decision.outcome !== 'needs_input') continue
+      const broken = await run(fixture, { wrap: failCombos })
+      if (broken.decision.gates.readback.ok) continue
+      checked += 1
+      expect(broken.decision.outcome).toBe('needs_input')
+      expect(broken.decision.ask.length).toBeGreaterThan(0)
+      expect(broken.submits.count).toBe(0)
+    }
+    expect(checked).toBeGreaterThan(0)
+  }, 60_000)
+
   it('hands back when the page resets an answer after it took', async () => {
     const { decision } = await run(mavenclinic, {
       wrap: (driver, doc) => ({
@@ -298,23 +317,22 @@ describe('executor gates on a page that misbehaves', () => {
     expect(decision.reason).toMatch(/closed/)
   })
 
-  it('does not wait on a check no solver clears, even with a solver', async () => {
+  it('hands over an emailed-code check at once, without waiting on it', async () => {
     let waits = 0
     const { decision } = await run(mavenclinic, {
-      challengeWait: { waits: 2, ms: 10_000 },
       edit: (doc) => doc.querySelector('form')!.insertAdjacentHTML('beforeend', '<input id="security-code" type="text">'),
       wrap: (driver) => ({ ...driver, settle: async () => void waits++ }),
     })
     expect(waits).toBe(0)
-    expect(decision).toMatchObject({ outcome: 'blocked', blockedReason: 'email-code', challenge: { seen: true, solved: false, waits: 0 } })
+    expect(decision).toMatchObject({ outcome: 'blocked', blockedReason: 'email-code', challenge: { seen: true, kinds: ['email-code'] } })
   })
 
-  it('hands over a CAPTCHA at once when the browser has no solver', async () => {
+  it('hands over a CAPTCHA at once: a check made for a person is never completed', async () => {
     const { decision } = await run(mavenclinic, {
-      challengeWait: { waits: 0, ms: 0 },
       edit: (doc) => doc.body.insertAdjacentHTML('beforeend', '<div class="g-recaptcha" data-sitekey="KEY"></div><script src="https://www.google.com/recaptcha/api.js"></script>'),
     })
-    expect(decision).toMatchObject({ outcome: 'blocked', blockedReason: 'recaptcha-v2', challenge: { seen: true, solved: false, waits: 0 } })
+    expect(decision).toMatchObject({ outcome: 'blocked', blockedReason: 'recaptcha-v2', challenge: { seen: true, kinds: ['recaptcha-v2'] } })
+    expect(decision.reason).toMatch(/asked for a person/)
   })
 
   it('stops when the form asks for an emailed code or a password', async () => {
@@ -359,7 +377,7 @@ describe('decideGates', () => {
     after: page('form'),
     finalUrl: 'https://jobs.ashbyhq.com/acme/1/application',
     fillMs: 0,
-    challenge: { seen: false, solved: false, kinds: [], waits: 0, waitedMs: 0 },
+    challenge: { seen: false, kinds: [] },
     ...overrides,
   })
 
@@ -368,6 +386,32 @@ describe('decideGates', () => {
     expect(decision).toMatchObject({ outcome: 'hand_back', blockedReason: 'not_a_form' })
     expect(decision.gates.required_filled.ran).toBe(false)
     expect(decision.gates.readback.ran).toBe(false)
+  })
+
+  it('never fills or submits on a job board, even where the run pinned that host (12-03)', () => {
+    const decision = decideGates(empty({ finalUrl: 'https://jobicy.com/jobs/123-x/apply', hosts: ['jobicy.com'] }))
+    expect(decision).toMatchObject({ outcome: 'hand_back', blockedReason: 'job_board' })
+    expect(decision.reason).toMatch(/Jobicy, a job board/)
+    // The same check guards the press (submitGates uses onFormHost).
+    expect(onFormHost('https://www.linkedin.com/jobs/view/1/apply', ['www.linkedin.com'])).toBe(false)
+    expect(onFormHost('https://careers.example.com/job/1/apply', ['careers.example.com'])).toBe(true)
+  })
+
+  it('reads a 404 page as a posting taken down, not a form to finish (12-02)', () => {
+    const notFound = { state: 'unknown' as const, evidence: 'Not found – 404 error', challenges: [] }
+    const decision = decideGates(empty({ before: notFound, after: notFound }))
+    expect(decision).toMatchObject({ outcome: 'hand_back', blockedReason: 'closed' })
+    expect(decision.reason).toMatch(/closed/)
+  })
+
+  it('asks an always-ask question instead of handing the form back (12-03)', () => {
+    const decision = decideGates(
+      empty({
+        left: [{ key: 'ref', selector: '#ref', label: 'Were you referred by an employee?', required: true, reason: 'asked' }],
+        readBack: [{ key: 'ref', label: 'Were you referred by an employee?', kind: 'select', required: true, observed: '' }],
+      }),
+    )
+    expect(decision).toMatchObject({ outcome: 'needs_input', ask: [expect.objectContaining({ key: 'ref', reason: 'asked' })] })
   })
 
   it('does not ask about a required field the page refused', () => {

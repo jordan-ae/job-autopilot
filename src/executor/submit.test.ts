@@ -242,7 +242,6 @@ function harness(options: Options = {}) {
         provider: 'local',
         sessionId: 'local-1',
         inspectUrl: '',
-        solvesCaptchas: false,
         context: {} as BrowserSession['context'],
         close: async () => {
           calls.closes++

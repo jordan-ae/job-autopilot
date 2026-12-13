@@ -22,6 +22,12 @@ export interface PoolJob extends ScorableJob {
   description?: string | null
   /** The job board it was found on, when it was. */
   found_on?: string | null
+  /**
+   * Found for this applicant by their own search, for this resume profile id
+   * ('*' when the profile is unknown). That search already matched the title
+   * in the language it's posted in, so the title rule is met.
+   */
+  found_for?: string
 }
 
 /** A resume profile Autopilot may apply under. */
@@ -29,6 +35,12 @@ export interface TargetProfile {
   id: string
   name: string
   targeting: ProfileTargeting
+  /**
+   * Titles of the same kinds of job as targetTitles ("Kotlin Developer" for
+   * "Mobile"), from titleFamilies.ts. Search-only: never saved. A posting
+   * matches one only when every word of it is in the posting's title.
+   */
+  relatedTitles?: string[]
 }
 
 /** How a posting would be carried, cheapest first (select.ts routeOf). `api`:
@@ -41,6 +53,14 @@ export type Route = 'api' | 'fill' | 'agent' | 'walled'
 
 /** Postings older than this are not Autopilot's: fresh roles get read. */
 export const MAX_AGE_DAYS = 21
+
+/**
+ * A job the applicant's own search found (found_for) may be older: it was
+ * read open on the employer's site, and the run checks the page again before
+ * applying. Arkoo's study (2026-12-03) found most open employer postings past
+ * 21 days (881 read live, 664 older; 226 of those within 45 days).
+ */
+export const FOUND_MAX_AGE_DAYS = 45
 
 /** Words that say what kind of job, not which: a title match on these alone means little. */
 const GENERIC_TITLE_WORDS = new Set(['engineer', 'engineering', 'developer', 'development', 'software', 'manager', 'specialist', 'associate', 'analyst', 'consultant', 'architect', 'programmer'])
@@ -60,6 +80,11 @@ const PATTERN_FOR: Record<string, string> = { fullstack: '%full%stack%', fronten
 export function titleSearchPatterns(profiles: TargetProfile[]): string[] {
   const patterns = new Set<string>()
   for (const profile of profiles) {
+    for (const title of profile.relatedTitles ?? []) {
+      // Every word, in order: a related title matches only whole (relevance).
+      const tokens = tokenize(title)
+      if (tokens.length > 0) patterns.add(`%${tokens.map((token) => PATTERN_FOR[token]?.slice(1, -1) ?? token.replace(/[%,()]/g, '')).join('%')}%`)
+    }
     for (const title of profile.targeting.targetTitles) {
       const tokens = tokenize(title)
       if (tokens.length === 0) continue
@@ -71,7 +96,7 @@ export function titleSearchPatterns(profiles: TargetProfile[]): string[] {
       }
     }
   }
-  return [...patterns].slice(0, 24)
+  return [...patterns].slice(0, 90)
 }
 
 /**
@@ -131,6 +156,16 @@ export function companyExcluded(company: string, excluded: string[]): boolean {
   })
 }
 
+/** Is every word of one of the related titles in the posting's title? */
+export function matchesRelated(role: string, related: string[] | undefined): boolean {
+  if (!related?.length) return false
+  const words = new Set(tokenize(role))
+  return related.some((title) => {
+    const tokens = tokenize(title)
+    return tokens.length > 0 && tokens.every((token) => words.has(token))
+  })
+}
+
 export interface Relevance {
   profileId: string
   /** The digest's 0–100. */
@@ -157,10 +192,15 @@ export function relevance(
     if (companyExcluded(job.company, t.excludedCompanies)) continue
     if (salaryBelowFloor(job, t)) continue
     if (t.remotePreference === 'onsite' && job.is_remote) continue
-    const result = scoreJob(job, prefsForProfile(t, settings), [...t.mustHaveSkills, ...t.niceToHaveSkills], feedback)
+    const prefs = prefsForProfile(t, settings)
+    if (job.found_for) prefs.maxAgeDays = FOUND_MAX_AGE_DAYS
+    const result = scoreJob(job, prefs, [...t.mustHaveSkills, ...t.niceToHaveSkills], feedback)
     if (!result) continue
-    // With target titles set, at least half of one must be in the title.
-    if (t.targetTitles.length > 0 && (result.breakdown.role?.score ?? 0) < (result.breakdown.role?.max ?? 40) / 2) continue
+    // With target titles set, at least half of one must be in the title —
+    // or every word of a related title ("Kotlin Developer" for "Mobile"), or
+    // the applicant's own search found it for this profile.
+    const foundForThis = job.found_for === profile.id || job.found_for === '*'
+    if (t.targetTitles.length > 0 && !foundForThis && (result.breakdown.role?.score ?? 0) < (result.breakdown.role?.max ?? 40) / 2 && !matchesRelated(job.role, profile.relatedTitles)) continue
     if (!best || result.score > best.localScore) best = { profileId: profile.id, localScore: result.score, result }
   }
   return best
@@ -275,8 +315,11 @@ export function agentAffordable(budget: BudgetState, agentPlanned: number): bool
   return budget.spentUsd + (agentPlanned + 1) * budget.agentEstimateUsd <= budget.budgetUsd
 }
 
+/** Found by the applicant's own search: read early, though a title in another language scores lower locally. */
+export const FOUND_BOOST = 15
+
 /** Ordering key for the shortlist: local fit, nudged toward postings we can carry cheaply. */
-export function shortlistKey(localScore: number, route: Route, qualityTier: number | null | undefined): number {
-  return localScore + (route === 'agent' ? 0 : 12) + (qualityTier ?? 1) * 2
+export function shortlistKey(localScore: number, route: Route, qualityTier: number | null | undefined, found = false): number {
+  return localScore + (route === 'agent' ? 0 : 12) + (qualityTier ?? 1) * 2 + (found ? FOUND_BOOST : 0)
 }
 

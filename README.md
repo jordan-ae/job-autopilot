@@ -57,7 +57,7 @@ flowchart LR
 
 ### Plan
 
-**Which jobs** (`src/selection/`). A keyword scorer ranks postings against each resume profile's target titles, skills, seniority, location and salary floor. Anything you already applied to is dropped, and so is any company over its limit: two applications per 30 days by default, or the employer's own stated cap if that's stricter. OpenAI's, for example, is 5 per 180 days. Then eligibility. Rules read the location field and the description for "must be based in", "authorised to work in", "no visa sponsorship", citizenship, clearance and time-zone overlap, and check them against where you live and where you're allowed to work. What the rules can't settle goes to Jev ([TypeSafe](https://docs.typesafe.ai)'s decision model) as one yes/no question. An "unknown" verdict is never sent hands-free. Finally Jev scores the fit of each shortlisted posting on four decomposed questions: title, must-have skills, seniority and kind of role. That costs about a tenth of a cent per posting, with a hard spend cap per run.
+**Which jobs** (`src/selection/`). A keyword scorer ranks postings against each resume profile's target titles (and titles of the same kind of job: "Kotlin Developer" counts for "Mobile"), skills, seniority, location and salary floor. Anything you already applied to is dropped, and so is any company over its limit: two applications per 30 days by default, or the employer's own stated cap if that's stricter. OpenAI's, for example, is 5 per 180 days. Then eligibility. Rules read the location field and the description for "must be based in", "authorised to work in", "no visa sponsorship", citizenship, clearance and time-zone overlap, and check them against where you live and where you're allowed to work. What the rules can't settle goes to Jev ([TypeSafe](https://docs.typesafe.ai)'s decision model) as one yes/no question. An "unknown" verdict (the posting doesn't say where it hires) is still picked, ranked after the certain ones; "ineligible" never is. Finally Jev scores the fit of each shortlisted posting on four decomposed questions: title, must-have skills, seniority and kind of role. That costs about a tenth of a cent per posting, with a hard spend cap per run.
 
 **What goes in each field** (`src/fields/`, `src/plan/`). Every question is matched to one of 120 canonical fields. It's matched by the ATS's own field key first, then by wording. On the 25 real forms in `test/fixtures/forms` (455 questions), the old pattern matcher mapped 167; the registry maps 454. The registry was written against those forms, so treat that as an upper bound. A deterministic resolver then answers each question from your data, in a fixed order: the job, this application's answers, the resume profile's overrides, your profile, values computed from it (years of experience from CV dates, a country from a city), the CV itself, and your answer bank.
 
@@ -109,7 +109,7 @@ flowchart LR
 | `daily_cap` | today's sends reached your daily target (it waits for the next day) |
 | `company_cap` | this company's limit is reached, ours or the employer's stated one |
 | `compute_budget` | this month's spend would pass the budget |
-| `eligibility` | selection said ineligible or below your minimum match; "unknown" waits for you |
+| `eligibility` | selection said ineligible or below your minimum match; "unknown" waits for you unless hands-free picked it |
 
 **One press, never two.** Right before the press, the store does a compare-and-set that writes `submit_clicked_at`. Only the run that wins may press, and it presses once, with a real click on the one element the finder marked. Then it watches the page for a confirmation, a validation error or a bot check. A run that dies after the press becomes `unconfirmed`, never retried. A confirmation that arrives late still settles it. A submitted, unconfirmed, rehearsed or waiting-for-review application gets a receipt: each field as the form held it (with secrets and government IDs masked), the CV's name, size and hash (never the bytes), the page's confirmation, timings, cost, and one full-page screenshot.
 
@@ -175,7 +175,7 @@ Storage and billing are interfaces. In Arkoo, Postgres enforced the claim, the l
 ## Tested
 
 ```bash
-npm test            # 531 tests, offline (happy-dom), no network, no browser
+npm test            # 573 tests, offline (happy-dom), no network, no browser
 npm run typecheck
 ```
 

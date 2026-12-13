@@ -24,9 +24,6 @@ export interface BrowserSession {
   sessionId: string
   /** Where a person can watch the run live; '' locally. */
   inspectUrl: string
-  /** True when the provider clears CAPTCHAs in the page by itself, so a
-   * challenge is worth waiting on (executor/pageRun.ts). */
-  solvesCaptchas: boolean
   context: BrowserContext
   /** Ends the session and stops its billing. Safe to call more than once. */
   close(): Promise<SessionClosed>
@@ -68,7 +65,6 @@ async function openLocal(options: OpenBrowserOptions): Promise<BrowserSession> {
     provider: 'local',
     sessionId: '',
     inspectUrl: '',
-    solvesCaptchas: false,
     context,
     close: once(async () => {
       await browser.close().catch(() => {})
@@ -106,8 +102,9 @@ function usd(value: unknown): number | null {
 /**
  * A cloud browser from Browser Use Cloud (API v4), driven over CDP.
  *
- * The provider's own options come from the environment (config.ts). The
- * residential proxy is off unless BROWSER_USE_PROXY_COUNTRY names a country,
+ * The provider's own options come from the environment (config.ts). Its
+ * CAPTCHA solver is never requested: a challenge on a form is the
+ * applicant's to clear, not software's. The residential proxy is off unless BROWSER_USE_PROXY_COUNTRY names a country,
  * and has to be switched off explicitly: the API defaults to a US proxy,
  * billed per GB. Recording is off unless a caller asks.
  *
@@ -125,7 +122,9 @@ async function openBrowserUse(options: OpenBrowserOptions): Promise<BrowserSessi
     method: 'POST',
     headers,
     body: JSON.stringify({
-      solveCaptchas: env.browserUseSolveCaptchas,
+      // Never requested: a check made for a person is the applicant's to
+      // clear, so a run hands the filled form back (executor/gates.ts).
+      solveCaptchas: false,
       proxyCountryCode: env.browserUseProxyCountry || null,
       enableRecording: options.record === true,
       timeout: minutes,
@@ -164,7 +163,6 @@ async function openBrowserUse(options: OpenBrowserOptions): Promise<BrowserSessi
       provider: 'browseruse',
       sessionId: session.id,
       inspectUrl: session.liveUrl ?? '',
-      solvesCaptchas: env.browserUseSolveCaptchas,
       context,
       close: once(async () => {
         await browser.close().catch(() => {})
@@ -231,8 +229,7 @@ async function openBrowserbase(options: OpenBrowserOptions): Promise<BrowserSess
       provider: 'browserbase',
       sessionId: session.id,
       inspectUrl: `https://www.browserbase.com/sessions/${session.id}`,
-      solvesCaptchas: false,
-      context,
+        context,
       close: once(async () => {
         await browser.close().catch(() => {})
         return release()

@@ -1,4 +1,4 @@
-import type { FileValue, FillValue } from 'ats-form-fill'
+import type { FileValue, FillResult, FillValue } from 'ats-form-fill'
 import type { ChallengeKind, FieldKind, FormAts, FormField, PageClassification } from 'ats-form-fill'
 import { planFill, type FillStep, type LeftField, type PlanInput } from '../plan/plan.js'
 import type { ApplicationProfile, ApplyQuestion } from '../types.js'
@@ -9,10 +9,9 @@ import type { FormDriver } from './driver.js'
  * look again. Never presses submit: there is no call here that could (the
  * one press is submit.ts's). What to make of the result is gates.ts's job.
  *
- * A challenge on screen is waited out only when the browser session clears
- * them by itself (BrowserSession.solvesCaptchas): the page is left alone — no
- * clicks, no reload — for about ten seconds, then looked at again, twice at
- * most. What happened is kept in `challenge` for the gate results.
+ * A CAPTCHA or any other challenge is never solved, clicked or waited out: a
+ * check made for a person is the applicant's to clear. The run records what it
+ * saw, and the gates hand the filled form back at once.
  */
 
 /** The job, CV and profile overrides ride along: the page asks things the
@@ -24,20 +23,14 @@ export interface PageRunInput extends Pick<PlanInput, 'job' | 'resume' | 'overri
   company: string
   coverLetterText: string
   documents: { resume: FileValue; coverLetter: FileValue | null }
-  /** How to wait for the browser's CAPTCHA solver. No waits when it has none. */
-  challengeWait?: { waits: number; ms: number }
   /** The agent route's form: the one host it may be on (gates.ts onFormHost). */
   hosts?: string[]
 }
 
-/** What the run saw of challenges that a person would otherwise have to clear. */
+/** The challenges on screen that a person would have to clear. */
 export interface ChallengeLog {
   seen: boolean
-  /** Seen, and gone after waiting. */
-  solved: boolean
   kinds: ChallengeKind[]
-  waits: number
-  waitedMs: number
 }
 
 export interface FilledField {
@@ -87,56 +80,24 @@ export interface PageRun {
   hosts?: string[]
 }
 
-/** Checks the solver can clear. A code sent by email, or a login, is not one of them. */
-const SOLVABLE: ReadonlySet<ChallengeKind> = new Set([
-  'recaptcha-enterprise',
-  'recaptcha-v3',
-  'recaptcha-v2',
-  'hcaptcha',
-  'turnstile',
-  'cloudflare-interstitial',
-  'other-bot-check',
-])
-
 const blockingKinds = (page: PageClassification): ChallengeKind[] =>
   page.challenges.filter((signal) => signal.state === 'blocking').map((signal) => signal.kind)
 
-/**
- * Leave a page showing a solvable challenge alone while the solver works, and
- * look again. Returns the page as it is afterwards.
- */
-async function waitOutChallenge(
-  driver: FormDriver,
-  page: PageClassification,
-  wait: PageRunInput['challengeWait'],
-  log: ChallengeLog,
-  now: () => number,
-): Promise<PageClassification> {
-  let kinds = blockingKinds(page)
+/** Record the challenges a page shows. Nothing waits on, clicks or clears them. */
+function noteChallenges(page: PageClassification, log: ChallengeLog): PageClassification {
+  const kinds = blockingKinds(page)
   if (kinds.length === 0) return page
   log.seen = true
   for (const kind of kinds) if (!log.kinds.includes(kind)) log.kinds.push(kind)
-  if (!wait || wait.waits <= 0 || !kinds.every((kind) => SOLVABLE.has(kind))) return page
-
-  let current = page
-  for (let attempt = 0; attempt < wait.waits && kinds.length > 0; attempt++) {
-    const started = now()
-    await driver.settle(wait.ms)
-    log.waits++
-    log.waitedMs += now() - started
-    current = await driver.classifyPage()
-    kinds = blockingKinds(current)
-  }
-  if (kinds.length === 0) log.solved = true
-  return current
+  return page
 }
 
 /** How long the page gets to commit the last value before it is read back. */
 const SETTLE_MS = 800
 
 export async function runPage(driver: FormDriver, input: PageRunInput, now: () => number = Date.now): Promise<PageRun> {
-  const challenge: ChallengeLog = { seen: false, solved: false, kinds: [], waits: 0, waitedMs: 0 }
-  const before = await waitOutChallenge(driver, await driver.classifyPage(), input.challengeWait, challenge, now)
+  const challenge: ChallengeLog = { seen: false, kinds: [] }
+  const before = noteChallenges(await driver.classifyPage(), challenge)
   // A wall, a closed posting or an error page: nothing is typed into it.
   if (before.state !== 'form') {
     return { before, fields: [], filled: [], left: [], readBack: [], after: before, finalUrl: driver.url(), fillMs: 0, challenge, ...(input.hosts ? { hosts: input.hosts } : {}) }
@@ -162,7 +123,7 @@ export async function runPage(driver: FormDriver, input: PageRunInput, now: () =
   for (const step of plan.steps) {
     const value = resolveValue(step, input.documents)
     if (value === null) continue
-    const result = await driver.fillField(step, value, step.pick ? { pick: step.pick } : {})
+    const result: FillResult & { typed?: string } = await driver.fillField(step, value, step.pick ? { pick: step.pick } : {})
     filled.push({
       key: step.key,
       label: step.label,
@@ -172,7 +133,10 @@ export async function runPage(driver: FormDriver, input: PageRunInput, now: () =
       ok: result.ok,
       observed: result.observed,
       reason: result.reason,
-      planned: plannedText(step, value),
+      // What was meant to go in: the answer, or the form of it the control
+      // takes when the fill engine says so (a number box gets "60000", not
+      // "60000 USD"), so the read-back is checked against what was typed.
+      planned: result.typed ?? plannedText(step, value),
       ...(step.pick ? { pick: step.pick } : {}),
       ...(step.questionId ? { questionId: step.questionId } : {}),
       ...(step.fieldKey ? { fieldKey: step.fieldKey } : {}),
@@ -189,11 +153,8 @@ export async function runPage(driver: FormDriver, input: PageRunInput, now: () =
     }
     return values
   }
-  let readBack = await readAll()
-  const shown = await driver.classifyPage()
-  const after = await waitOutChallenge(driver, shown, input.challengeWait, challenge, now)
-  // The page changed under the solver; read again what it shows now.
-  if (after !== shown) readBack = await readAll()
+  const readBack = await readAll()
+  const after = noteChallenges(await driver.classifyPage(), challenge)
   return { before, fields, filled, left: plan.left, readBack, after, finalUrl: driver.url(), fillMs, challenge, ...(input.hosts ? { hosts: input.hosts } : {}) }
 }
 

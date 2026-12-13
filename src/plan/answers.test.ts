@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fillAnswers, findSimilarAnswer, fingerprintQuestion, namesCompany, unansweredRequired } from './answers.js'
+import { durationOption, fillAnswers, findSimilarAnswer, fingerprintQuestion, namesCompany, unansweredRequired } from './answers.js'
 import { splitAtsJobId, type ApplicationProfile, type ApplyQuestion } from '../types.js'
 
 function makeProfile(overrides: Partial<ApplicationProfile> = {}): ApplicationProfile {
@@ -368,5 +368,30 @@ describe('findSimilarAnswer', () => {
   it('refuses to bridge a one-word question that flips meaning', () => {
     // Both reduce to {visa}; they ask the opposite thing.
     expect(findSimilarAnswer('will you need a visa', { 'do you have a visa': 'No' })).toBeNull()
+  })
+})
+
+describe('durationOption (notice period ranges, 12-03)', () => {
+  it('fits a stored number of days to the range option that holds it', () => {
+    const weeks = ['Up to 4 weeks', '5-8 weeks', '9-12 weeks', '12+ weeks']
+    expect(durationOption(weeks, '30 days')).toBe('Up to 4 weeks')
+    expect(durationOption(weeks, '14 days')).toBe('Up to 4 weeks')
+    expect(durationOption(weeks, '56 days')).toBe('5-8 weeks')
+    expect(durationOption(weeks, '60 days')).toBe('9-12 weeks')
+    expect(durationOption(weeks, '120 days')).toBe('12+ weeks')
+    expect(durationOption(['Immediately', '1 month', '2 months', '3 months or more'], '0 days')).toBe('Immediately')
+    expect(durationOption(['Immediately', '1 month', '2 months', '3 months or more'], '30 days')).toBe('1 month')
+    // Not a duration: left to the other matchers.
+    expect(durationOption(weeks, '30')).toBeNull()
+    expect(durationOption(['1-3 years', '3-5 years'], '30 days')).toBeNull()
+  })
+
+  it('carries the profile’s notice period onto a select of ranges', () => {
+    const filled = fillAnswers(
+      [q({ id: 'n', label: 'What is your notice period?', type: 'select', options: ['Up to 4 weeks', '5-8 weeks', '9-12 weeks', '12+ weeks'] })],
+      makeProfile(),
+      'Beta',
+    )
+    expect(filled[0].answer).toBe('Up to 4 weeks')
   })
 })

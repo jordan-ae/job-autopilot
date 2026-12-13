@@ -220,3 +220,17 @@ describe('questions whose options are not a list', () => {
   })
 })
 
+
+describe('fitToQuestion (12-03)', () => {
+  it('a yes/no question takes Yes or No, not a paragraph', async () => {
+    const { fitToQuestion } = await import('./answerForm.js')
+    const question = { label: 'Are you experienced with using design systems or component libraries?', type: 'text' as const }
+    expect(fitToQuestion(question, 'Yes, design systems and component libraries have come up repeatedly in my work at Tokopedia.')).toBe('Yes')
+    expect(fitToQuestion(question, 'Design systems and component libraries have come up repeatedly in my work at Tokopedia.')).toBeNull()
+    expect(fitToQuestion({ label: 'Tell us about a project', type: 'textarea' }, 'A long story about the project I built.')).toBe('A long story about the project I built.')
+    expect(fitToQuestion(question, 'Yes')).toBe('Yes')
+    // One of the form's own options stays itself, however long.
+    const options = ['Yes, I am authorized to work in the United States', 'No, I am not authorized to work in the United States']
+    expect(fitToQuestion({ label: 'Work Authorization', type: 'select', options }, options[0])).toBe(options[0])
+  })
+})

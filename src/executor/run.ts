@@ -51,6 +51,8 @@ export interface WrittenAnswers {
   record: AgentRunRecord | null
   /** Model spend, added to the run's cost. */
   costUsd: number
+  /** Question ids put to the agent so far on this attempt, this run's included (payload.agentTried). */
+  tried?: string[]
 }
 
 export interface ExecutorDeps {
@@ -87,8 +89,6 @@ export const MAX_EXECUTOR_RUNS = 3
 export const HOLD_BACKOFF_MS = 15 * 60_000
 /** How long a failed run waits before the next, times the runs so far. */
 export const RETRY_BACKOFF_MS = 2 * 60_000
-/** Waiting on a browser that clears CAPTCHAs itself: about ten seconds, then once more. */
-export const CHALLENGE_WAIT = { waits: 2, ms: 10_000 }
 
 class Deadline extends Error {}
 
@@ -285,6 +285,11 @@ export async function runClaimedAttempt(claimed: Attempt, deps: ExecutorDeps): P
               nav.wall.code,
             )
           }
+          // The only form there is a job board's own (Easy Apply and the like):
+          // applications are made on the employer's site, never on a board.
+          if (nav.kind === 'lost' && nav.detail.startsWith('job board')) {
+            return handBack('hand_back', "The only application form found is on a job board. Autopilot applies only on the employer's own site.", 'job_board')
+          }
           if (nav.kind === 'lost') return handBack('hand_back', `Autopilot could not find the application form (${nav.detail}). Finish it yourself.`, 'not_a_form')
           if (nav.kind === 'ref') ref = nav.ref
           // Several pages, each sent to the employer on Next: not filled.
@@ -325,7 +330,12 @@ export async function runClaimedAttempt(claimed: Attempt, deps: ExecutorDeps): P
           modelUsd += answered.costUsd
           attempt = {
             ...attempt,
-            payload: { ...attempt.payload, questions: answered.questions, ...(answered.record ? { fieldMapper: answered.record } : {}) },
+            payload: {
+              ...attempt.payload,
+              questions: answered.questions,
+              ...(answered.record ? { fieldMapper: answered.record } : {}),
+              ...(answered.tried ? { agentTried: answered.tried } : {}),
+            },
           }
         }
         const checked = deps.now()
@@ -341,7 +351,6 @@ export async function runClaimedAttempt(claimed: Attempt, deps: ExecutorDeps): P
             job: { id: ctx.job.id, location: ctx.job.location, foundOn: ctx.job.found_on ?? null },
             resume: ctx.resume ?? null,
             overrides: ctx.overrides ?? {},
-            challengeWait: session.solvesCaptchas ? CHALLENGE_WAIT : { waits: 0, ms: 0 },
           }, deps.now),
           Math.max(1000, budgetMs - report.timings.navigateMs),
         )

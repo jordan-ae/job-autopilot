@@ -96,9 +96,12 @@ export interface SubmitGateInput {
     minMatch: number
     /**
      * Selection's verdict, when it wrote one (gate_results.selection.eligibility,
-     * or gate_results.eligibility). `unknown` is never hands-free.
+     * or gate_results.eligibility). `unknown` (the posting doesn't say where
+     * it hires) goes out when hands-free picked it, else waits for approval.
      */
     verdict: { eligible: boolean | 'unknown'; reasons?: string[] } | null
+    /** Picked by hands-free selection (gate_results.selection.mode): unknown is no reason to hold it. */
+    handsFree?: boolean
   }
 }
 
@@ -287,12 +290,13 @@ function budgetGate(input: SubmitGateInput): GateResult {
 
 /** Selection's verdict and match score, when the attempt has them (absent = pass). */
 function eligibilityGate(input: SubmitGateInput): GateResult {
-  const { matchScore, minMatch, verdict } = input.eligibility
-  if (verdict?.eligible === 'unknown' && !input.approved) return bad('eligibility unknown: needs your approval')
+  const { matchScore, minMatch, verdict, handsFree } = input.eligibility
+  if (verdict?.eligible === 'unknown' && !input.approved && !handsFree) return bad('eligibility unknown: needs your approval')
   if (verdict && verdict.eligible === false) return bad(`not eligible: ${(verdict.reasons ?? []).join('; ') || 'selection said no'}`)
   if (matchScore !== null && matchScore < minMatch) return bad(`match ${matchScore.toFixed(2)} is under the ${minMatch.toFixed(2)} minimum`)
   if (matchScore === null && !verdict) return ok('no selection data on this attempt')
-  return ok(`${verdict ? 'eligible' : 'no eligibility verdict'}${matchScore !== null ? `, match ${matchScore.toFixed(2)}` : ''}`)
+  const said = !verdict ? 'no eligibility verdict' : verdict.eligible === 'unknown' ? 'eligibility unknown (not stated where they hire)' : 'eligible'
+  return ok(`${said}${matchScore !== null ? `, match ${matchScore.toFixed(2)}` : ''}`)
 }
 
 function submitControlGate(target: SubmitTarget | null): GateResult {

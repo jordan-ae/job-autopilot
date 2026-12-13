@@ -43,3 +43,52 @@ export function salaryForQuestion(stored: string, questionText: string): string 
   const converted = Math.round((salary.amount * PER_YEAR[salary.period]) / PER_YEAR[asked])
   return plain({ amount: converted, currency: salary.currency })
 }
+
+/** The currency a question asks for, by code, name or sign. */
+const CURRENCY_ASKED: Array<[RegExp, string]> = [
+  [/\b(eur|euros?)\b|€/i, 'EUR'],
+  [/\b(gbp|pounds? sterling)\b|£/i, 'GBP'],
+  [/\b(usd|us dollars?|u\.s\. dollars?)\b|(?<![A-Za-z])\$/i, 'USD'],
+  [/\b(cad|canadian dollars?)\b/i, 'CAD'],
+  [/\b(aud|australian dollars?)\b/i, 'AUD'],
+  [/\b(chf|swiss francs?)\b/i, 'CHF'],
+  [/\b(inr|rupees?)\b|₹/i, 'INR'],
+  [/\b(jpy|yen)\b|¥/i, 'JPY'],
+  [/\b(brl|reais|real)\b|R\$/i, 'BRL'],
+  [/\b(mxn|pesos? mexicanos?)\b/i, 'MXN'],
+  [/\b(pln|zloty|złoty)\b|zł/i, 'PLN'],
+]
+
+/** The one currency a question asks for; null when it names none, or several. */
+export function currencyAsked(text: string): string | null {
+  const found = CURRENCY_ASKED.filter(([pattern]) => pattern.test(text)).map(([, code]) => code)
+  // A "$" beside a named dollar ("CAD ($)") is that dollar, not USD.
+  const named = found.filter((code) => code !== 'USD' || !/\$/.test(text) || found.length === 1)
+  return named.length === 1 ? named[0] : null
+}
+
+/**
+ * The stored salary as the question asks for it: in its period, and only in
+ * the currency it names. Converting between currencies is not ours to guess,
+ * so a figure in another currency is null and the applicant is asked
+ * (12-03: a form asking "please specify in EUR" was sent "42000 USD").
+ */
+export function salaryInAskedTerms(stored: string, questionText: string): string | null {
+  const salary = parseSalary(stored)
+  const asked = currencyAsked(questionText)
+  if (asked && salary?.currency && salary.currency !== asked) return null
+  return salaryForQuestion(stored, questionText)
+}
+
+/**
+ * True when an answer names a currency the question did not ask for
+ * ("42000 USD" for "please specify in EUR"). Checked in code on every source
+ * of an answer (a profile override, the applicant's stored answers, a
+ * model's draft), not left to a model's instructions.
+ */
+export function wrongCurrency(questionText: string, answer: string): boolean {
+  const asked = currencyAsked(questionText)
+  if (!asked) return false
+  const named = CURRENCY_ASKED.filter(([pattern]) => pattern.test(answer)).map(([, code]) => code)
+  return named.length > 0 && !named.includes(asked)
+}

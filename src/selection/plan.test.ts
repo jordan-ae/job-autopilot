@@ -60,6 +60,15 @@ describe('match arithmetic', () => {
     const questions = matchQuestions([profile('a', { mustHaveSkills: [], seniority: '' }), profile('b')])
     expect(Object.keys(questions).sort()).toEqual(['same_p0', 'same_p1', 'seniority_p1', 'skills_p1', 'title_p0', 'title_p1'])
   })
+
+  it('reads target titles as alternatives, never as one job that must be all of them', () => {
+    // Arkoo 2026-12-02: "Mobile, Fullstack, iOS, Frontend, Backend" scored a
+    // backend role 0.67 because Jev read the list as one combined target.
+    const questions = matchQuestions([profile('a', { targetTitles: ['Mobile', 'Fullstack', 'iOS', 'Frontend', 'Backend'] })])
+    expect(questions.title_p0.instructions).toMatch(/alternatives.*any ONE of them/)
+    expect(questions.title_p0.instructions).toMatch(/score against that title alone/)
+    expect(questions.same_p0.instructions).toMatch(/at least one of profile p0's target_titles/)
+  })
 })
 
 describe('profile pick and threshold', () => {
@@ -151,17 +160,61 @@ describe('planSelection on the fixture board', () => {
     expect(plan.reserves).toHaveLength(4)
   })
 
-  it('keeps unknown eligibility for review, never hands-free', async () => {
+  it('picks unknown eligibility in both modes', async () => {
     const board = [job({ company: 'Soylent', location: 'Remote', description: 'We build payroll software in Go on Postgres.' })]
     const uncertainJev = fakeJev() // answers 0.5 for a posting that never says "anywhere"
     const review = await planSelection(input({ jobs: board, history: EMPTY_HISTORY, mode: 'review_first' }), { decide: uncertainJev })
     expect(review.picks.map((pick) => pick.eligibility)).toEqual(['unknown'])
-    expect(review.picks[0].reason).toContain('check before approving')
+    expect(review.picks[0].reason).toContain('eligibility not confirmed')
 
     const handsFree = await planSelection(input({ jobs: board, history: EMPTY_HISTORY, mode: 'hands_free' }), { decide: uncertainJev })
-    expect(handsFree.picks).toHaveLength(0)
-    expect(handsFree.skips[0]).toMatchObject({ code: 'eligibility_unknown' })
+    expect(handsFree.picks.map((pick) => pick.eligibility)).toEqual(['unknown'])
+    expect(handsFree.skips.filter((entry) => entry.code === 'eligibility_unknown')).toHaveLength(0)
+    expect(handsFree.counts.unknown).toBe(1)
     expect(handsFree.eligibilityLearned).toEqual([expect.objectContaining({ country: 'ID', verdict: 'unknown' })])
+  })
+
+  it('hands-free still ranks certain eligibility ahead of unknown, and never picks ineligible', async () => {
+    const board = [
+      job({ company: 'Soylent', location: 'Remote', description: 'We build payroll software in Go on Postgres.' }),
+      job({ company: 'Globex', location: 'Remote - Worldwide', description: 'Work from anywhere. Go and Postgres.' }),
+      job({ company: 'Initech', location: 'Remote - US', description: 'Remote within the United States only. Go and Postgres.' }),
+    ]
+    const plan = await planSelection(input({ jobs: board, history: EMPTY_HISTORY, mode: 'hands_free', wanted: 3 }), { decide: fakeJev() })
+    const picked = [...plan.picks, ...plan.reserves]
+    expect(picked.map((pick) => pick.job.company)).not.toContain('Initech')
+    expect(picked[0].eligibility).toBe('eligible')
+    expect(picked.map((pick) => pick.eligibility)).toContain('unknown')
+    expect(plan.skips.find((entry) => entry.code === 'ineligible')).toBeTruthy()
+  })
+
+  it("drops a posting the employer's own page ruled out where they live, whatever the board says", async () => {
+    // Arkoo 12-04: the board said worldwide, the employer's own posting remote India only.
+    const board = [job({ company: 'Tether' })]
+    const worldwide = await planSelection(input({ jobs: board, history: EMPTY_HISTORY }), { decide: fakeJev() })
+    expect(worldwide.picks).toHaveLength(1)
+
+    const ruledOut = new Map([[board[0].id, { verdict: 'ineligible' as const, probability: null, fromEmployer: true }]])
+    const plan = await planSelection(input({ jobs: board, history: EMPTY_HISTORY, eligibilityCache: ruledOut }), { decide: fakeJev() })
+    expect(plan.picks).toHaveLength(0)
+    expect(plan.skips).toEqual([expect.objectContaining({ code: 'ineligible', reason: "the employer's own posting doesn't hire in ID" })])
+    expect(plan.counts.ineligible).toBe(1)
+  })
+
+  it('reads past the first batch of descriptions when it runs dry', async () => {
+    const elsewhere = Array.from({ length: 3 }, (_, n) => job({ company: `Elsewhere ${n}`, role: `Senior Backend Engineer ${n}`, location: 'Remote - US', description: null }))
+    const fits = job({ company: 'Fits', role: 'Backend Engineer', location: 'Remote', description: null })
+    const loads: string[][] = []
+    const descriptions = new Map([...elsewhere.map((entry) => [entry.id, 'Remote within the United States only. Go and Postgres.'] as const), [fits.id, 'We hire from anywhere in the world. Go and Postgres.'] as const])
+    const plan = await planSelection(input({ jobs: [...elsewhere, fits], history: EMPTY_HISTORY, wanted: 1, limits: { describeTop: 2 } }), {
+      decide: fakeJev(),
+      loadDescriptions: async (ids) => {
+        loads.push(ids)
+        return new Map(ids.map((id) => [id, descriptions.get(id) ?? '']))
+      },
+    })
+    expect(loads.length).toBeGreaterThan(1)
+    expect(plan.picks.map((pick) => pick.job.company)).toEqual(['Fits'])
   })
 
   it('uses the cached eligibility answer instead of asking again', async () => {

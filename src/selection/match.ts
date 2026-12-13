@@ -12,6 +12,7 @@ import { plainText } from './eligibility.js'
  * same four questions:
  *
  *   title_pN      score, 5 levels   does the job's title/role match the profile's target titles
+ *                                   (the closest one: target titles are alternatives)
  *   skills_pN     score, 5 levels   how many of its must-have skills the job asks for or uses
  *   seniority_pN  score, 3 levels   is the level the same, one off, or further
  *   same_pN       noul              is this the same kind of role the profile targets
@@ -32,14 +33,22 @@ import { plainText } from './eligibility.js'
  * top answer, so a 50/50 between "close" and "exact" scores between them.
  */
 
+/**
+ * Bump when the questions or what Jev reads change: it is part of the plan's
+ * basis (plan.ts selectionSignature), so scores and below-match skips made
+ * the old way are redone instead of reused. 2026-12-02: target titles read as
+ * alternatives, and more of the posting's text.
+ */
+export const MATCH_VERSION = '2026-12-02'
+
 export const MATCH_WEIGHTS = { title: 0.35, skills: 0.3, seniority: 0.15, same: 0.2 } as const
 export type Factor = keyof typeof MATCH_WEIGHTS
 
 /** Below this mean confidence a match is not trusted, whatever its score. */
 export const MIN_CONFIDENCE = 0.4
 
-/** How much of the description rides along: enough to judge fit, cheap to send. */
-export const DESCRIPTION_CHARS = 1800
+/** How much of the description rides along: enough to reach the role itself past a long company intro, still about $0.0005 a call. */
+export const DESCRIPTION_CHARS = 4000
 
 const TITLE_LEVELS = [
   'unrelated role',
@@ -110,7 +119,10 @@ export function matchQuestions(profiles: TargetProfile[]): Record<string, JevQue
     const key = profileKey(index)
     questions[`title_${key}`] = {
       type: 'score',
-      instructions: `Compare the job's title and the work its description describes with profile ${key}'s target_titles. How close is this job to what ${key} is looking for?`,
+      instructions:
+        `Profile ${key}'s target_titles are alternatives: the person would take a job that fits any ONE of them, and no job is expected to cover the others ` +
+        `(a backend job is a full match for someone who lists Backend next to Mobile and iOS). ` +
+        `Find the one target title this job is closest to — judging a generic title like "Software Engineer" by the work its description describes — and score against that title alone.`,
       criteria: TITLE_LEVELS,
     }
     if (profile.targeting.mustHaveSkills.length > 0) {
@@ -129,8 +141,10 @@ export function matchQuestions(profiles: TargetProfile[]): Record<string, JevQue
     }
     questions[`same_${key}`] = {
       type: 'noul',
-      instructions: `Is this job the same kind of role that profile ${key} targets — the same discipline and day-to-day work, not just overlapping keywords?`,
-      criteria: { true: `Same kind of role as ${key} targets.`, false: `A different kind of role from what ${key} targets.` },
+      instructions:
+        `Is this job the same kind of role as at least one of profile ${key}'s target_titles — the same discipline and day-to-day work, not just overlapping keywords? ` +
+        `The titles are alternatives: matching one is enough, and not being the others counts for nothing.`,
+      criteria: { true: `Same kind of role as one of ${key}'s target titles.`, false: `A different kind of role from every one of ${key}'s target titles.` },
     }
   })
   return questions

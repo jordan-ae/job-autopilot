@@ -67,7 +67,8 @@ const GROUP_WORDS: Array<{ key: string; pattern: RegExp }> = [
   ['BENELUX', 'Benelux'],
   ['SOUTHEAST_ASIA', 'Southeast Asia|South[- ]East Asia|SEA region|ASEAN'],
   ['MIDDLE_EAST', 'Middle East|MENA|GCC'],
-  ['AFRICA', 'Africa'],
+  // "South Africa" is a country and "West Africa" a part: neither is all of Africa.
+  ['AFRICA', '(?<!(?:South|Southern|North|Northern|West|Western|East|Eastern|Central)[\\s-])Africa'],
   ['ASIA', 'Asia'],
   ['ANZ', 'ANZ|Australia and New Zealand|Oceania'],
 ].map(([key, words]) => ({ key, pattern: new RegExp(`(?:^|[^A-Za-z])(?:${words})(?![A-Za-z])`, 'i') }))

@@ -8,7 +8,7 @@ export { DEFAULT_SETTINGS, effectiveMode, type AutopilotSettings, type DraftPoli
 export type { ApplicationProfile, ApplyContext, ApplyQuestion, JobRow, ProfileTargeting, ResumeFacts, WorkAuthorization } from './types.js'
 
 // Plan: which postings, and what goes in each field.
-export { selectJobs, poolJob, routeOf } from './selection/select.js'
+export { selectJobs, poolJob, profileForJob, routeOf } from './selection/select.js'
 export { planSelection, type Plan, type PlannedJob, type SkippedJob } from './selection/plan.js'
 export { checkEligibility, type EligibilityResult } from './selection/eligibility.js'
 export { planFill, type FillPlan, type FillStep, type LeftField } from './plan/plan.js'
@@ -25,7 +25,7 @@ export { decide, DecisionMeter, type JevQuestion } from './ai/decide.js'
 // Act: the browser, the navigator, the run, the gates.
 export { openBrowserSession, type BrowserSession, type OpenBrowserOptions } from './browser/provider.js'
 export { navigateToForm, type NavOutcome } from './navigator/navigate.js'
-export { classifyApplyTarget, refFromUrl, type ApplyTarget } from './navigator/target.js'
+export { boardName, classifyApplyTarget, jobBoardOf, refFromUrl, type ApplyTarget } from './navigator/target.js'
 export { executorDeps, prepareRun, submitRunDeps, type RunOptions } from './executor/deps.js'
 export { runClaimedAttempt, type ExecutorDeps, type PreparedRun } from './executor/run.js'
 export { domDriver, playwrightDriver, type FormDriver } from './executor/driver.js'

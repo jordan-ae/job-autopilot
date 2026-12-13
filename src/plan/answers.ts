@@ -89,11 +89,63 @@ export function matchOption(options: string[], text: string): string | null {
 }
 
 /** The option a resolved value stands for: by text, by number range ("6-9
- * years"), or by country. */
+ * years"), by duration ("30 days" → "Up to 4 weeks"), or by country. */
 export function optionFor(options: string[], value: RawValue, resolution?: Pick<Resolution, 'countryCode'>): string | null {
   if (typeof value === 'number') return numericOption(options, value) ?? matchOption(options, String(value))
   const text = typeof value === 'boolean' ? (value ? 'Yes' : 'No') : Array.isArray(value) ? value.join(', ') : value
-  return matchOption(options, text) ?? (resolution?.countryCode ? countryOption(options, resolution.countryCode) : null)
+  return (
+    matchOption(options, text) ??
+    durationOption(options, text) ??
+    (resolution?.countryCode ? countryOption(options, resolution.countryCode) : null)
+  )
+}
+
+const UNIT_DAYS: Record<'day' | 'week' | 'month', number> = { day: 1, week: 7, month: 30 }
+const unitOf = (word: string): keyof typeof UNIT_DAYS | null =>
+  /^d/i.test(word) ? 'day' : /^w/i.test(word) ? 'week' : /^m/i.test(word) ? 'month' : null
+const unitWordIn = (text: string) => text.toLowerCase().match(/\b(days?|weeks?|months?)\b/)?.[1]
+
+/**
+ * An option's span in days: "Up to 4 weeks" → [0, 28], "5-8 weeks",
+ * "12+ weeks", "1 month", "Immediately" → [0, 0]. Null when it names no
+ * duration.
+ */
+export function durationSpan(option: string): [number, number] | null {
+  const text = option.toLowerCase().replace(/[–—]/g, '-')
+  if (/\b(immediately|immediate|no notice|none|available now|right away)\b/.test(text)) return [0, 0]
+  const unitWord = unitWordIn(text)
+  const unit = unitWord ? unitOf(unitWord) : null
+  if (!unit) return null
+  const size = UNIT_DAYS[unit]
+  const range = text.match(/(\d+(?:\.\d+)?)\s*(?:-|to)\s*(\d+(?:\.\d+)?)/)
+  if (range) return [Number(range[1]) * size, Number(range[2]) * size]
+  const n = Number(text.match(/(\d+(?:\.\d+)?)/)?.[1] ?? NaN)
+  if (!Number.isFinite(n)) return null
+  if (/\b(up to|less than|under|within|maximum|max|no more than)\b|<=?/.test(text)) return [0, n * size]
+  if (/\+|\b(more than|over|at least|or more|longer than)\b|>=?/.test(text)) return [n * size, Infinity]
+  return [n * size, n * size]
+}
+
+/**
+ * A stored duration ("30 days", the notice period) fitted to range options.
+ * Compared in each option's own unit, rounded, so 30 days is both "Up to 4
+ * weeks" and "1 month". Null unless exactly one option holds it.
+ */
+export function durationOption(options: string[], value: string): string | null {
+  const match = value.trim().match(/^(\d+(?:\.\d+)?)\s*(days?|weeks?|months?)$/i)
+  const unit = match ? unitOf(match[2]) : null
+  if (!match || !unit) return null
+  const days = Number(match[1]) * UNIT_DAYS[unit]
+  const holding = options.filter((option) => {
+    const span = durationSpan(option)
+    if (!span) return false
+    const unitWord = unitWordIn(option)
+    const optionUnit = unitWord ? unitOf(unitWord) : null
+    const size = optionUnit ? UNIT_DAYS[optionUnit] : 1
+    const inUnit = Math.round(days / size) * size
+    return inUnit >= span[0] && inUnit <= span[1]
+  })
+  return holding.length === 1 ? holding[0] : null
 }
 
 /** Fit a stored value to the question's declared type — including snapping a

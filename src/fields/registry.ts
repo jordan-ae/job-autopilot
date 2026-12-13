@@ -987,6 +987,25 @@ export const CANONICAL_FIELDS: CanonicalField[] = [
     hint: 'Answered from the employers on your CV.',
   }),
   F({
+    // "Are you currently a Fernwood employee?": the board's slug
+    // ("Fernwoodhealth") is often not the name the form uses, so the
+    // words before "employee" are left free.
+    key: 'currently_employed_here',
+    label: 'Works at this employer now',
+    tab: 'experience',
+    type: 'boolean',
+    source: 'resume',
+    perEmployer: true,
+    defaultMode: 'autofill',
+    patterns: [
+      /^are you (?:currently |presently |now )?an? (?:current |existing )?(?:[a-z0-9&-]+ ){0,3}employee(?: of| at| with)?$/,
+      /^are you (?:currently|presently) (?:employed|working) (?:by|at|for|with)$/,
+      /^do you (?:currently )?work (?:at|for)$/,
+    ],
+    unless: /\b(?:government|federal|state|public|civil|military|partner|former|contract|contractor|vendor)\b/,
+    hint: 'Answered from your current job on your CV.',
+  }),
+  F({
     key: 'employed_by_partner',
     label: 'Works for a partner of the employer',
     tab: 'experience',

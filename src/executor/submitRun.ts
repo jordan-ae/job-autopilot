@@ -234,6 +234,7 @@ export async function runSubmitPhase(input: PhaseInput): Promise<SubmitFinish> {
       matchScore: attempt.match_score == null || attempt.match_score === '' ? null : Number(attempt.match_score),
       minMatch: settings.minMatch,
       verdict: facts.eligibility,
+      handsFree: (attempt.gate_results?.selection as { mode?: string } | null | undefined)?.mode === 'hands_free',
     },
   }
   const decision = decideSubmitGates(gateInput)
